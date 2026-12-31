@@ -17,12 +17,13 @@ name: Deploy Pages
 # workflow) handles that sync. From here, `site/`, `run.py`, `fpt/`,
 # `requirements.txt` etc. are all at the repo root, same as crawl.yml.
 
+# Publishes after EVERY completed crawl, failed ones included, so that deals
+# past the freshness limit still drop off the page while crawls are failing.
+# The export reads only rows already committed to the database. There is no
+# separate schedule: crawl.yml is the only clock.
+
 on:
   workflow_dispatch: {}
-  schedule:
-    # ~30-40 min after crawl.yml's confirmation pass (10:37 UTC), so the feed
-    # export has fresh, re-confirmed deals to publish.
-    - cron: "50 10 * * *"
   workflow_run:
     workflows: ["Daily crawl"]
     types: [completed]
@@ -33,28 +34,22 @@ concurrency:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 jobs:
   build:
-    # workflow_run fires on every completion of the crawl workflow, including
-    # failed/cancelled runs -- only build+deploy when it actually succeeded.
-    # workflow_dispatch and schedule triggers have no workflow_run context,
-    # so they always pass this check.
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
       EXPORT_STORAGE_BACKEND: local
       EXPORT_LOCAL_DIR: ${{ github.workspace }}/.export_output
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -62,6 +57,8 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Export deals feed
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python run.py export
 
       - name: Copy feed into site/public/feed
@@ -70,7 +67,7 @@ jobs:
           cp -r "${EXPORT_LOCAL_DIR}/latest/." site/public/feed/
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -88,17 +85,20 @@ jobs:
         run: npm run build
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: site/dist
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

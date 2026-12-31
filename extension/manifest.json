@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Fishing Deal Capture (personal use)",
-  "version": "0.1.0",
-  "description": "Records the price you're already looking at on sites the tracker doesn't auto-scrape (e.g. Scheels). Personal use only; no analytics, no PII.",
+  "version": "0.3.0",
+  "description": "Records the prices you're already looking at on stores the tracker doesn't auto-scrape. Personal use only; no analytics, no PII.",
   "minimum_chrome_version": "116",
 
   "permissions": ["storage"],
@@ -10,6 +10,21 @@
   "host_permissions": [
     "https://www.scheels.com/*",
     "https://www.academy.com/*",
+    "https://www.tacklewarehouse.com/catpage-CLEAR*",
+    "https://www.dickssportinggoods.com/f/clearance-*",
+    "https://www.basspro.com/l/bargain-cave-*",
+    "https://www.cabelas.com/l/bargain-cave-*",
+    "https://www.westmarine.com/clearance-*",
+    "https://www.rei.com/c/*/f/scd-deals*",
+    "https://www.rei.com/b/*/f/scd-deals*",
+    "https://www.llbean.com/llb/shop/502035*",
+    "https://defender.com/en_us/deals-*",
+    "https://www.defender.com/en_us/deals-*",
+    "https://www.big5sportinggoods.com/store/browse/fishing-and-hunting/fishing/*",
+    "https://www.sierra.com/*clearance~1/*",
+    "https://www.publiclands.com/f/fishing*",
+    "https://www.publiclands.com/f/kayak*",
+    "https://www.publiclands.com/f/paddl*",
     "http://localhost/*",
     "http://127.0.0.1/*"
   ],
@@ -20,7 +35,28 @@
 
   "content_scripts": [
     {
-      "matches": ["https://www.scheels.com/p/*", "https://www.academy.com/p/*"],
+      "matches": [
+        "https://www.scheels.com/p/*",
+        "https://www.scheels.com/c/*/sale*",
+        "https://www.scheels.com/c/*/clearance*",
+        "https://www.academy.com/p/*",
+        "https://www.academy.com/c/academy-clearance/*",
+        "https://www.tacklewarehouse.com/catpage-CLEAR*",
+        "https://www.dickssportinggoods.com/f/clearance-*",
+        "https://www.basspro.com/l/bargain-cave-*",
+        "https://www.cabelas.com/l/bargain-cave-*",
+        "https://www.westmarine.com/clearance-*",
+        "https://www.rei.com/c/*/f/scd-deals*",
+        "https://www.rei.com/b/*/f/scd-deals*",
+        "https://www.llbean.com/llb/shop/502035*",
+        "https://defender.com/en_us/deals-*",
+        "https://www.defender.com/en_us/deals-*",
+        "https://www.big5sportinggoods.com/store/browse/fishing-and-hunting/fishing/*",
+        "https://www.sierra.com/*clearance~1/*",
+        "https://www.publiclands.com/f/fishing*",
+        "https://www.publiclands.com/f/kayak*",
+        "https://www.publiclands.com/f/paddl*"
+      ],
       "js": ["lib/extractor.js", "lib/site-configs.js", "content-script.js"],
       "run_at": "document_idle"
     }

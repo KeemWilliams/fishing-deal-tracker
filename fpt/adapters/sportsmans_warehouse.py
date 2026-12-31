@@ -9,7 +9,7 @@ scouting pass this was built on and
 `tests/fixtures/_capture/sw_sg_scratch/` (not committed) for the raw
 capture this fixture was trimmed from.
 
-Page type covered: CATALOG_LISTING only --
+Page type covered: CLEARANCE_LISTING only --
 `/deals-clearance/fishing-clearance/c/cat101209`. Each grid row is a
 `<div class="product-item js-product-item" data-product-code="..."
 data-product-url="...">`. This is Sportsman's Warehouse's own dedicated
@@ -123,7 +123,7 @@ class SportsmansWarehouseAdapter:
     adapter_version = "1"
     capabilities = AdapterCapabilities(
         adapter_kind="page_scraper",
-        page_types=frozenset({PageType.CATALOG_LISTING}),
+        page_types=frozenset({PageType.CLEARANCE_LISTING}),
         structured_source="html_text",
         exposes_gtin=False,
         exposes_stock_qty=False,

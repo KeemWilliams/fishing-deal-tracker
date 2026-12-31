@@ -331,12 +331,12 @@ def test_two_tick_offline_enroll_to_active_deal(db, tw_only):
     deal_row = cur.fetchone()
     assert deal_row is not None
     status, rule, lane, discount_pct, reference_cents, confirming_obs_id = deal_row
-    assert status == "CONFIRMING"
+    assert status == "ACTIVE"
     assert rule == "DEEP_DISCOUNT_NEW"
     assert lane == "VERIFIED"
     assert reference_cents == 13000
     assert float(discount_pct) >= 50.0
-    assert confirming_obs_id is None  # never ACTIVE on first detection
+    assert confirming_obs_id is not None  # the detecting observation
 
     # The shallow-discount (20%) offer must never produce a deal at all.
     cur.execute(
@@ -347,51 +347,19 @@ def test_two_tick_offline_enroll_to_active_deal(db, tw_only):
     cur.execute("SELECT count(*) FROM deals WHERE offer_id = %s", (low_offer_id,))
     assert cur.fetchone()[0] == 0
 
-    # A CONFIRM task should be queued, not yet due -- exactly one row.
-    cur.execute(
-        "SELECT id, status, not_before FROM crawl_tasks WHERE retailer_id = %s AND kind = 'CONFIRM'", (retailer_id,),
-    )
-    confirm_rows = cur.fetchall()
-    assert len(confirm_rows) == 1
-    confirm_task_id, confirm_status, confirm_not_before = confirm_rows[0]
-    assert confirm_status == "QUEUED"
-    assert confirm_not_before > tick1_at
+    cur.execute("SELECT count(*) FROM crawl_tasks WHERE retailer_id = %s AND kind = 'CONFIRM'", (retailer_id,))
+    assert cur.fetchone()[0] == 0  # nothing left to confirm
 
-    # --- Tick 2: clock advanced past the 10-minute confirmation gap
-    # (architecture 6.4 C1) -- NEVER faked by shortening the gap itself,
-    # only by moving `now` forward, exactly as a real 15-minute tick
-    # cadence would.
-    tick2_at = tick1_at + timedelta(minutes=15)
+    # --- Tick 2, one run later: the deal stays live.
+    tick2_at = tick1_at + timedelta(hours=12)
     fetcher.now = tick2_at
     summary2 = cli_module.run_tick(
         fetcher=fetcher, now=tick2_at, resolver=_fake_resolver, sleep_fn=lambda s: None,
     )
     assert summary2["db"].startswith("connected")
 
-    cur.execute(
-        "SELECT status, confirming_observation_id, confirmed_at FROM deals WHERE offer_id = %s", (offer_id,),
-    )
-    status, confirming_obs_id, confirmed_at = cur.fetchone()
-    assert status == "ACTIVE"
-    assert confirming_obs_id is not None
-    assert confirmed_at is not None
-
-    cur.execute("SELECT count(*) FROM price_observations WHERE offer_id = %s", (offer_id,))
-    assert cur.fetchone()[0] == 23  # 21 seeded baseline + detecting + confirming, no more
-
-    cur.execute(
-        "SELECT status FROM crawl_tasks WHERE retailer_id = %s AND kind = 'CONFIRM'", (retailer_id,),
-    )
-    confirm_status_rows = cur.fetchall()
-    assert len(confirm_status_rows) == 1  # still exactly one CONFIRM row -- tick 2 didn't create a second
-    assert confirm_status_rows[0][0] == "DONE"
-
-    # The confirming observation is attributed to the SAME crawl_task the
-    # queue leased for this CONFIRM fetch -- the concrete proof that
-    # ingest_parsed_listing used the passed-in crawl_task_id rather than
-    # synthesizing a second row.
-    cur.execute("SELECT crawl_task_id FROM price_observations WHERE id = %s", (confirming_obs_id,))
-    assert cur.fetchone()[0] == confirm_task_id
+    cur.execute("SELECT status FROM deals WHERE offer_id = %s", (offer_id,))
+    assert cur.fetchall() == [("ACTIVE",)]
 
     # --- fpt export against this same DB: the ACTIVE deal must appear.
     from fpt.export.runner import run_export

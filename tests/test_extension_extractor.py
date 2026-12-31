@@ -104,3 +104,95 @@ def test_malformed_json_ld_does_not_crash_and_returns_null():
         assert result is None
     finally:
         html_file.unlink()
+
+
+TW_URL = "https://www.tacklewarehouse.com/catpage-CLEARRODSPP.html?utm=x"
+TW_PRE_BLOCK = Path(__file__).parent / "fixtures" / "tackle_warehouse" / "clearance_rods.html"
+
+
+def _run_listing(html_file: Path, page_url: str = TW_URL) -> list[dict]:
+    result = subprocess.run(
+        ["node", str(DRIVER), "--listing", str(html_file), page_url],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert result.returncode == 0, f"node driver failed: {result.stderr}"
+    return json.loads(result.stdout)
+
+
+def test_tw_listing_returns_every_priced_card_and_skips_the_rest():
+    """No was-price, price in cart, a range, was <= now, an off-site link and a commented-out
+    card are all left out. HIDDEN is in the HTML, so the pure function keeps it; the content
+    script is what drops cards that are not on screen."""
+    items = _run_listing(FIXTURES_DIR / "tw_clearance_listing.html")
+    got = [
+        (i["raw"]["retailer_product_code"], i["current_price_cents"], i["was_price_cents"])
+        for i in items
+    ]
+    assert got == [("SGBSG", 12997, 26999), ("DOM1", 109900, 219900), ("HIDDEN", 500, 1000)]
+
+
+def test_tw_listing_payload_fields():
+    first, second, _ = _run_listing(FIXTURES_DIR / "tw_clearance_listing.html")
+
+    assert first["product_url"] == (
+        "https://www.tacklewarehouse.com/"
+        "Savage_Gear_Battletek_Series_Swimbait_Casting_Rods/descpage-SGBSG.html"
+    )
+    assert first["currency"] == "USD"
+    assert first["raw"] == {
+        "source": "listing_capture",
+        "store_slug": "tackle_warehouse",
+        "listing_url": "https://www.tacklewarehouse.com/catpage-CLEARRODSPP.html",
+        "price_source": "dom",
+        "was_price_label": "msrp",
+        "retailer_product_code": "SGBSG",
+        "image_url": "https://img.tacklewarehouse.com/watermark/rs.php?path=SGBSG-1.jpg&nw=200",
+        "flag_label": "Clearance -51%",
+        "brand": "Savage Gear",
+        "category_label": "Rods",
+    }
+
+    # DOM-only card: relative link cleaned, entities decoded, lazy image preferred.
+    assert second["product_url"] == "https://www.tacklewarehouse.com/Test_Rod/descpage-DOM1.html"
+    assert second["title_raw"] == "Test Rod 6'10\" Med & Fast"
+    assert second["variant_label_raw"] == "Spinning & Casting"
+    assert second["raw"]["was_price_label"] == "was"
+    assert second["raw"]["image_url"] == "https://img.tacklewarehouse.com/DOM1.jpg"
+
+
+def test_tw_pre_block_fixture_is_read():
+    items = _run_listing(TW_PRE_BLOCK)
+    assert [(i["current_price_cents"], i["was_price_cents"]) for i in items] == [
+        (12997, 26999),
+        (9997, 14299),
+    ]
+    assert not any(i["product_url"].lower().endswith("%0d") for i in items)
+
+
+def test_tw_listing_with_no_cards_returns_empty_list():
+    assert _run_listing(FIXTURES_DIR / "scheels_product.html") == []
+
+
+def test_background_sends_a_batch_one_at_a_time():
+    result = subprocess.run(
+        ["node", str(FIXTURES_DIR / "run_background.js")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert result.returncode == 0, f"node driver failed: {result.stderr}"
+    out = json.loads(result.stdout)
+
+    # A 429 is retried, a 400 is counted and passed over, nothing is sent twice otherwise.
+    assert out["mixed"]["sent"] == ["a", "a", "b", "c"]
+    assert out["mixed"]["badge"] == "!"
+    assert "2 saved, 1 failed, 1 cards skipped" in out["mixed"]["title"]
+    # Server unreachable: stop after the first attempt.
+    assert out["down"]["sent"] == ["a"]
+    assert "3 not sent" in out["down"]["title"]
+    assert out["clean"]["badge"] == "\u2713"
+    assert out["empty"]["badge"] == "0"

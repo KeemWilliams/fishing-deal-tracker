@@ -1,0 +1,88 @@
+{
+ "products": [
+  {
+   "id": 2001,
+   "title": "Keitech Swing Impact Swimbait Soft Bait",
+   "handle": "keitech-swing-impact-swimbait-soft-bait",
+   "vendor": "Keitech",
+   "product_type": "Soft Baits",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/2001.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 20010,
+     "sku": "SYN2001",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "3.00",
+     "compare_at_price": "8.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 2002,
+   "title": "VMC Moon Eye Jig Head",
+   "handle": "vmc-moon-eye-jig-head",
+   "vendor": "VMC",
+   "product_type": "Jigs",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/2002.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 20020,
+     "sku": "SYN2002",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "4.80",
+     "compare_at_price": "8.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 2003,
+   "title": "Northland Fire-Ball Jig",
+   "handle": "northland-fireball-jig",
+   "vendor": "Northland",
+   "product_type": "Jigs",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/2003.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 20030,
+     "sku": "SYN2003",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "3.49",
+     "compare_at_price": null,
+     "available": true
+    }
+   ]
+  }
+ ]
+}

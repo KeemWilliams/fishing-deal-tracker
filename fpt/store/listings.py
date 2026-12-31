@@ -29,6 +29,11 @@ def get_or_create_seller(
     return cur.fetchone()[0]
 
 
+def _https_or_none(url: str | None) -> str | None:
+    """`listings.image_url` only takes https."""
+    return url if url and url.startswith("https://") else None
+
+
 def upsert_listing(
     cur,
     *,
@@ -59,9 +64,11 @@ def upsert_listing(
             retailer_id, retailer_sku, retailer_product_code, url, title_raw,
             brand_raw, model_raw, variant_label_raw, attributes_raw, attributes_norm,
             variant_key_observed, gtin14, mpn_raw, unit_count, variant_id, match_status,
-            last_seen_at
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, %s, now())
+            image_url, last_seen_at
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, %s,
+            %s, now())
         ON CONFLICT (retailer_id, retailer_sku) DO UPDATE SET
+            url = EXCLUDED.url,
             title_raw = EXCLUDED.title_raw,
             variant_label_raw = EXCLUDED.variant_label_raw,
             attributes_raw = EXCLUDED.attributes_raw,
@@ -69,6 +76,7 @@ def upsert_listing(
             variant_key_observed = EXCLUDED.variant_key_observed,
             gtin14 = EXCLUDED.gtin14,
             unit_count = EXCLUDED.unit_count,
+            image_url = COALESCE(EXCLUDED.image_url, listings.image_url),
             variant_id = COALESCE(listings.variant_id, EXCLUDED.variant_id),
             match_status = CASE WHEN listings.variant_id IS NULL THEN EXCLUDED.match_status ELSE listings.match_status END,
             is_active = true,
@@ -93,6 +101,7 @@ def upsert_listing(
             unit_count,
             variant_id,
             match_status,
+            _https_or_none(attributes_raw.get("_shopify_image_url")),
         ),
     )
     return cur.fetchone()[0]

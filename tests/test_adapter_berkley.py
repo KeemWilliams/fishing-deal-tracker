@@ -8,6 +8,7 @@ Live endpoints the fixtures were captured from:
 
 from __future__ import annotations
 
+import json
 import dataclasses
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,7 +95,9 @@ class TestCollectionDiscovery:
             _response(body, PageType.CLEARANCE_LISTING, url=adapter.discovery_url())
         )
         assert result.outcome == ResponseOutcome.OK
-        assert result.listings == ()
+        assert sorted(l.meta_raw["_shopify_variant_id"] for l in result.listings) == sorted(
+            str(v["id"]) for p in json.loads(body)["products"] for v in p["variants"]
+        )
         assert len(result.discovered) == 3
 
     def test_real_discount_gets_claimed_reference(self, adapter: BerkleyAdapter) -> None:

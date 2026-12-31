@@ -3,6 +3,9 @@
  * function, without a browser/DOM. Invoked by
  * tests/test_extension_extractor.py via `node run_extractor.js <html-file> <page-url>`.
  * Prints the extracted capture object (or `null`) as JSON on stdout.
+ *
+ * `node run_extractor.js --listing <html-file> <page-url>` prints the array from a listing page,
+ * using the real lib/site-configs.js entry for the page's hostname.
  */
 "use strict";
 
@@ -11,6 +14,20 @@ var path = require("path");
 
 var extractorPath = path.join(__dirname, "..", "..", "..", "extension", "lib", "extractor.js");
 var FPTExtractor = require(extractorPath);
+
+if (process.argv[2] === "--listing") {
+  var siteConfigs = require(path.join(path.dirname(extractorPath), "site-configs.js"));
+  var listingUrl = process.argv[4];
+  process.stdout.write(
+    JSON.stringify(
+      FPTExtractor.extractListingFromHtml(fs.readFileSync(process.argv[3], "utf-8"), {
+        pageUrl: listingUrl,
+        siteConfig: siteConfigs.getSiteConfig(new URL(listingUrl).hostname),
+      })
+    )
+  );
+  process.exit(0);
+}
 
 var htmlFile = process.argv[2];
 var pageUrl = process.argv[3] || "";

@@ -1,0 +1,88 @@
+{
+ "products": [
+  {
+   "id": 3001,
+   "title": "Scientific Anglers Fly Line",
+   "handle": "scientific-anglers-fly-line",
+   "vendor": "Scientific",
+   "product_type": "Fly Line",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/3001.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 30010,
+     "sku": "SYN3001",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "35.00",
+     "compare_at_price": "90.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 3002,
+   "title": "Rio Gold Fly Line",
+   "handle": "rio-gold-fly-line",
+   "vendor": "Rio",
+   "product_type": "Fly Line",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/3002.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 30020,
+     "sku": "SYN3002",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "60.00",
+     "compare_at_price": "100.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 3003,
+   "title": "Umpqua Parachute Adams Dry Fly",
+   "handle": "umpqua-parachute-adams-dry-fly",
+   "vendor": "Umpqua",
+   "product_type": "Flies",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/3003.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 30030,
+     "sku": "SYN3003",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "2.25",
+     "compare_at_price": null,
+     "available": true
+    }
+   ]
+  }
+ ]
+}

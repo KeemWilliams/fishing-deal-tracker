@@ -19,6 +19,8 @@ from typing import Sequence
 
 import psycopg
 
+from fpt.store.categorize import stored_products
+
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
@@ -95,6 +97,10 @@ def get_or_create_product(
     display/URL convenience, not an identity column, so a few extra
     characters cost nothing.
     """
+    key = (brand_id, category, model_key)
+    held = stored_products(cur, [key]).get(key)  # whatever its category is now
+    if held is not None:
+        return held
     slug = slugify(f"{name}-{model_key}")
     for attempt in range(5):
         candidate_slug = slug if attempt == 0 else f"{slug}-{secrets.token_hex(3)}"
@@ -102,12 +108,12 @@ def get_or_create_product(
         try:
             cur.execute(
                 """
-                INSERT INTO products (slug, brand_id, name, model_key, category, origin)
-                VALUES (%s, %s, %s, %s, %s, 'auto_created')
+                INSERT INTO products (slug, brand_id, name, model_key, category, is_hidden, origin)
+                VALUES (%s, %s, %s, %s, %s, %s, 'auto_created')
                 ON CONFLICT (brand_id, category, model_key) DO UPDATE SET name = products.name
                 RETURNING id
                 """,
-                (candidate_slug, brand_id, name, model_key, category),
+                (candidate_slug, brand_id, name, model_key, category, category == "apparel"),
             )
             product_id = cur.fetchone()[0]
             cur.execute("RELEASE SAVEPOINT before_product_insert")
@@ -154,6 +160,7 @@ def resolve_or_create_variant(
     attributes: dict,
     unit_count: int | None,
     gtin14: Sequence[str],
+    product_name: str | None = None,
 ) -> tuple[int, int, str]:
     """Returns (product_id, variant_id, match_status).
 
@@ -172,7 +179,9 @@ def resolve_or_create_variant(
         return product_id, existing_variant_id, "auto_gtin"
 
     brand_id = get_or_create_brand(cur, brand_raw)
-    product_id = get_or_create_product(cur, brand_id=brand_id, category=category, model_key=model_key, name=label)
+    product_id = get_or_create_product(
+        cur, brand_id=brand_id, category=category, model_key=model_key, name=product_name or label
+    )
     variant_id = get_or_create_variant(
         cur,
         product_id=product_id,

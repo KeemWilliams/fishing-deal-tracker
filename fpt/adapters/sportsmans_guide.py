@@ -10,14 +10,13 @@ scouting pass this was built on and
 `tests/fixtures/_capture/sw_sg_scratch/` (not committed) for the raw
 capture this fixture was trimmed from.
 
-Page type covered: CATALOG_LISTING only --
+Page type covered: CLEARANCE_LISTING only --
 `/productlist?collection=fishdeals`. Each grid row is a
 `<div id="product-tile-N" class="product-tile">`.
 
-`CATALOG_LISTING` (not `CLEARANCE_LISTING`) per the mission brief and
-matching basspro.py/cabelas.py/dicks.py's precedent: `fishdeals` is a
-mixed sale collection, not a retailer-native "clearance flag" data
-source.
+`CLEARANCE_LISTING`, so the store's was-price can back a deal: `fishdeals`
+is a mixed sale collection, but the badge filter below emits only rows the
+store itself marks "Clearance" or "On Sale" (migration 025).
 
 Badge-based clearance/markdown filtering (mission brief, confirmed live
 2026-09-13 -- every distinct badge text sampled on the `fishdeals`
@@ -121,7 +120,7 @@ class SportsmansGuideAdapter:
     adapter_version = "1"
     capabilities = AdapterCapabilities(
         adapter_kind="page_scraper",
-        page_types=frozenset({PageType.CATALOG_LISTING}),
+        page_types=frozenset({PageType.CLEARANCE_LISTING}),
         structured_source="html_text",
         exposes_gtin=False,
         exposes_stock_qty=False,

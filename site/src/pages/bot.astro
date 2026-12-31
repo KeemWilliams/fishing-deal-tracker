@@ -1,5 +1,9 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
+
+// Must match what the crawler sends (fpt/fetch/identity.py).
+const CONTACT_EMAIL = 'wakeemaw@gmail.com';
+const BOT_URL = 'https://keemwilliams.github.io/fishing-deal-tracker/bot';
 ---
 
 <BaseLayout title="About our crawler" description="What we fetch, how often, and how to ask us to stop.">
@@ -12,7 +16,7 @@ import BaseLayout from '../layouts/BaseLayout.astro';
         crawler that identifies itself as <code class="rounded bg-neutral-100 px-1.5 py-0.5 text-sm dark:bg-white/10">FishPriceBot</code>.
       </p>
       <p>
-        We only fetch product pages and a small number of configured clearance/discovery pages — never
+        We only fetch product pages and a small number of configured clearance/discovery pages, never
         site search, and never anything <code class="rounded bg-neutral-100 px-1.5 py-0.5 text-sm dark:bg-white/10">robots.txt</code>
         disallows. We keep at most one request in flight per retailer at a time, with a delay of several
         seconds between requests, and daily limits per site.
@@ -20,6 +24,20 @@ import BaseLayout from '../layouts/BaseLayout.astro';
       <p>
         If you run a site we're checking and would like us to stop, contact us and we'll honor the
         request within 24 hours.
+      </p>
+
+      <h2 class="pt-2 text-lg font-bold text-neutral-900 dark:text-white">Identity and contact</h2>
+      <p>Every request the crawler sends carries this User-Agent:</p>
+      <p>
+        <code class="break-all rounded bg-neutral-100 px-1.5 py-0.5 text-sm dark:bg-white/10">FishPriceBot/0.1 (+{BOT_URL}; {CONTACT_EMAIL})</code>
+      </p>
+      <p>
+        Operator contact:
+        <a class="break-all underline" href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
+      </p>
+      <p>
+        This page:
+        <a class="break-all underline" href={BOT_URL}>{BOT_URL}</a>
       </p>
     </div>
   </div>

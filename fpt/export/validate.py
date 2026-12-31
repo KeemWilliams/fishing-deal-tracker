@@ -40,7 +40,10 @@ CONDITION_ENUM = [
     "USED_UNGRADED",
 ]
 CONDITION_GROUP_ENUM = ["NEW", "OPEN_BOX", "REFURB", "USED"]
-CATEGORY_ENUM = ["rod", "reel", "combo", "soft_bait", "hard_bait", "line", "terminal", "other"]
+CATEGORY_ENUM = [
+    "rod", "reel", "combo", "soft_bait", "hard_bait", "line", "terminal",
+    "net", "electronics", "kayak", "apparel", "other", "tackle_storage", "tools", "waders",
+]
 AVAILABILITY_ENUM = ["IN_STOCK", "STORE_ONLY", "OUT_OF_STOCK"]
 RETAILER_HEALTH_ENUM = ["HEALTHY", "DEGRADED", "FAILED"]
 SELLER_TYPE_ENUM = ["FIRST_PARTY", "MARKETPLACE"]
@@ -92,6 +95,7 @@ DEAL_SCHEMA = {
         "retailer_slug": {"type": "string", "minLength": 1},
         "retailer_name": {"type": "string"},
         "retailer_url": {"type": "string", "minLength": 1},
+        "image_url": {"type": ["string", "null"], "pattern": "^https://"},
         "condition": {"enum": CONDITION_ENUM},
         "seller_name": {"type": "string", "minLength": 1},
         "seller_type": {"enum": SELLER_TYPE_ENUM},
@@ -124,7 +128,7 @@ RETAILER_META_SCHEMA = {
         "slug": {"type": "string", "minLength": 1},
         "name": {"type": "string", "minLength": 1},
         "health": {"enum": RETAILER_HEALTH_ENUM},
-        "last_successful_fetch_at": {"type": "string", "minLength": 1},
+        "last_successful_fetch_at": {"type": ["string", "null"], "minLength": 1},
         "last_discovery_sweep_at": {"type": "string", "minLength": 1},
         "stale": {"type": "boolean"},
     },
@@ -168,6 +172,7 @@ _PRODUCT_OFFER_SCHEMA = {
         "retailer_slug": {"type": "string", "minLength": 1},
         "retailer_name": {"type": "string"},
         "url": {"type": "string", "minLength": 1},
+        "image_url": {"type": ["string", "null"], "pattern": "^https://"},
         "condition": {"enum": CONDITION_ENUM},
         "seller_name": {"type": "string", "minLength": 1},
         "seller_type": {"enum": SELLER_TYPE_ENUM},

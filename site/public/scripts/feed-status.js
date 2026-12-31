@@ -3,7 +3,7 @@
 // any network failure is swallowed and the page keeps showing whatever it
 // rendered at build time. Never throws, never blocks the rest of the page.
 (function () {
-  const STALE_THRESHOLD_MS = 6 * 60 * 60 * 1000;
+  const STALE_THRESHOLD_MS = 36 * 60 * 60 * 1000;
   const POLL_INTERVAL_MS = 5 * 60 * 1000;
 
   const banner = document.getElementById('feed-status-banner');
@@ -15,16 +15,12 @@
 
   function showStale(generatedAt) {
     if (!text) return;
-    banner.classList.remove('hidden');
-    banner.classList.add('border-red-200', 'bg-red-50', 'text-red-800');
     banner.hidden = false;
-    text.textContent = `Our last successful check was ${new Date(generatedAt).toLocaleString()}. Prices below may be out of date.`;
+    text.textContent = `The last full check was ${new Date(generatedAt).toLocaleString()}. Confirm the price at the store before you buy.`;
   }
 
   function showError() {
     if (!text) return;
-    banner.classList.remove('hidden');
-    banner.classList.add('border-red-200', 'bg-red-50', 'text-red-800');
     banner.hidden = false;
     text.textContent = "We couldn't reach our price feed just now. Showing the last deals we successfully loaded.";
   }

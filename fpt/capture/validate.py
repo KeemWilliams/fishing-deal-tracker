@@ -37,6 +37,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from fpt.core.models import Condition
+from fpt.private_lane.stores import clean_raw_urls
 
 # ---------------------------------------------------------------------------
 # Limits (deliberately conservative -- this is a personal-use MVP endpoint,
@@ -290,7 +291,7 @@ def validate_capture_payload(data: object) -> ValidatedCapture:
         was_price_cents = None
 
     captured_at = _validate_captured_at(data.get("captured_at"))
-    raw = _clean_raw_passthrough(data.get("raw"))
+    raw = clean_raw_urls(_clean_raw_passthrough(data.get("raw")), host)
 
     idempotency_key_raw = data.get("idempotency_key")
     if idempotency_key_raw is not None:

@@ -1,0 +1,108 @@
+name: Tests
+
+# Runs on every push and pull request. Uses no secrets and no live database:
+# Postgres is a service container that dies with the job.
+
+on:
+  push: {}
+  pull_request: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: fpt
+          POSTGRES_DB: fpt_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fpt -d fpt_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # A skipped test fails the job (tests/conftest.py).
+      FPT_FAIL_ON_SKIP: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Unit tests
+        run: python -m pytest --ignore=tests/integration
+
+      - name: Apply migrations to the throwaway database
+        env:
+          DATABASE_URL: postgresql://fpt@localhost:5432/fpt_test
+        run: python deploy/migrate.py
+
+      # pytest exits non-zero when it collects nothing, so a lost DATABASE_URL
+      # cannot pass quietly.
+      - name: Integration tests
+        env:
+          DATABASE_URL: postgresql://fpt@localhost:5432/fpt_test
+        run: python -m pytest tests/integration
+
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install site dependencies
+        working-directory: site
+        run: npm ci
+
+      - name: Site tests
+        working-directory: site
+        run: npm test
+
+      # The build refuses to run without a feed. Lay the bundled sample data
+      # out the way `run.py export` writes it, under <dir>/latest/.
+      - name: Assemble feed fixture
+        working-directory: site
+        env:
+          FEED_DIR: ${{ runner.temp }}/feed
+        run: |
+          mkdir -p "${FEED_DIR}/latest"
+          cp -r sample-data/latest/. "${FEED_DIR}/latest/"
+          cp -r sample-data/products "${FEED_DIR}/latest/products"
+
+      # Type-check and build here, so a break does not wait for pages.yml.
+      - name: Build site
+        working-directory: site
+        env:
+          FEED_LOCAL_DIR: ${{ runner.temp }}/feed
+          PUBLIC_FEED_BASE_URL: /fishing-deal-tracker/feed
+        run: npm run build

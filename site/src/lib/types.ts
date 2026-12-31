@@ -22,7 +22,22 @@ export type Condition =
 
 export type ConditionGroup = 'NEW' | 'OPEN_BOX' | 'REFURB' | 'USED';
 
-export type Category = 'rod' | 'reel' | 'combo' | 'soft_bait' | 'hard_bait' | 'line' | 'terminal' | 'other';
+export type Category =
+  | 'rod'
+  | 'reel'
+  | 'combo'
+  | 'soft_bait'
+  | 'hard_bait'
+  | 'line'
+  | 'terminal'
+  | 'net'
+  | 'electronics'
+  | 'kayak'
+  | 'apparel'
+  | 'tackle_storage'
+  | 'tools'
+  | 'waders'
+  | 'other';
 
 export type Availability = 'IN_STOCK' | 'STORE_ONLY' | 'OUT_OF_STOCK';
 
@@ -84,7 +99,7 @@ export interface RetailerMeta {
   slug: string;
   name: string;
   health: RetailerHealth;
-  last_successful_fetch_at: string;
+  last_successful_fetch_at: string | null;
   last_discovery_sweep_at: string;
   stale: boolean;
 }

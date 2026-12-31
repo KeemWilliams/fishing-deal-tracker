@@ -331,7 +331,7 @@ class TestStalenessGateReadsCrawlTasksNotOnlyFetchLog:
         rows = queries.fetch_retailer_rows(db)
         row = next(r for r in rows if r["slug"] == "tackle_warehouse")
         assert row["last_successful_fetch_at"] is not None
-        assert (now - row["last_successful_fetch_at"].replace(tzinfo=timezone.utc)).total_seconds() < 60
+        assert (now - row["last_successful_fetch_at"]).total_seconds() < 60
 
         meta, _, _ = build_export_documents(db, generated_at=now)
         retailer_meta = next(r for r in meta["retailers"] if r["slug"] == "tackle_warehouse")

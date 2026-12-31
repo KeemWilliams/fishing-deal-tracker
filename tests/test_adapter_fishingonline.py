@@ -15,6 +15,7 @@ Live endpoints the fixtures were captured from:
 
 from __future__ import annotations
 
+import json
 import dataclasses
 from datetime import datetime, timezone
 from pathlib import Path
@@ -114,7 +115,7 @@ def test_build_request_appends_js_for_product_page(adapter: FishingOnlineAdapter
     assert request.render_js is False
 
 
-def test_build_request_leaves_discovery_url_unchanged(adapter: FishingOnlineAdapter) -> None:
+def test_build_request_only_adds_the_page_size(adapter: FishingOnlineAdapter) -> None:
     task = _FakeTask(
         id=8,
         url=adapter.discovery_url(),
@@ -122,7 +123,7 @@ def test_build_request_leaves_discovery_url_unchanged(adapter: FishingOnlineAdap
         params={"category_hint": "other"},
     )
     request = adapter.build_request(task)
-    assert request.url == adapter.discovery_url()
+    assert request.url == f"{adapter.discovery_url()}?limit=250"
 
 
 class TestCollectionDiscovery:
@@ -139,7 +140,9 @@ class TestCollectionDiscovery:
             )
         )
         assert result.outcome == ResponseOutcome.OK
-        assert result.listings == ()
+        assert sorted(l.meta_raw["_shopify_variant_id"] for l in result.listings) == sorted(
+            str(v["id"]) for p in json.loads(body)["products"] for v in p["variants"]
+        )
         assert len(result.discovered) == 2
 
     def test_uniform_price_product_picks_available_variant_and_is_not_a_range(
@@ -178,14 +181,16 @@ class TestCollectionDiscovery:
         assert worm.price_cents == 449
         assert worm.claimed_reference_cents == 598
 
-    def test_discovered_items_are_never_observations(
+    def test_every_identified_variant_is_an_observation(
         self, adapter: FishingOnlineAdapter
     ) -> None:
         body = _load("collection_sale.json")
         result = adapter.parse(
             _response(body, PageType.CLEARANCE_LISTING, url=adapter.discovery_url())
         )
-        assert result.listings == ()
+        assert sorted(l.meta_raw["_shopify_variant_id"] for l in result.listings) == sorted(
+            str(v["id"]) for p in json.loads(body)["products"] for v in p["variants"]
+        )
 
 
 class TestProductConfirm:

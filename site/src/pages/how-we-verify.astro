@@ -1,40 +1,47 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
-import { MIN_DISCOUNT_PCT } from '../lib/site-config';
+import {
+  CROSS_STORE_MAX_AGE_DAYS,
+  DEAL_STALE_HOURS,
+  MIN_DISCOUNT_PCT,
+  OWN_HISTORY_MIN_DAYS,
+  OWN_HISTORY_MIN_SPAN_DAYS,
+  REJECT_ABOVE_PCT,
+  SECOND_LOOK_ABOVE_PCT,
+  SECOND_LOOK_MIN_HOURS,
+} from '../lib/site-config';
 ---
 
-<BaseLayout title="How we verify deals" description="How we calculate discounts and confirm every deal before it's published.">
+<BaseLayout title="How we check deals" description="How we work out discounts, when a deal is published and when it is dropped.">
   <div class="mx-auto max-w-2xl px-4 py-10 sm:px-6">
-    <h1 class="text-2xl font-bold text-neutral-900 dark:text-white sm:text-3xl">How we verify deals</h1>
+    <h1 class="text-2xl font-bold text-neutral-900 dark:text-white sm:text-3xl">How we check deals</h1>
 
     <div class="mt-6 space-y-6 text-neutral-700 dark:text-neutral-300">
       <section>
-        <h2 class="text-lg font-semibold text-neutral-900 dark:text-white">The {MIN_DISCOUNT_PCT}% bar</h2>
+        <h2 class="text-lg font-semibold text-neutral-900 dark:text-white">The two lists</h2>
         <p class="mt-2">
-          We only publish drops of {MIN_DISCOUNT_PCT}% or more. Smaller markdowns are common and not
-          worth your time, so we don't list them.
+          Drops of {MIN_DISCOUNT_PCT}% or more are the main list. Markdowns of 30 to 49% are kept apart, on their
+          own page, so they never crowd out the half-off deals.
         </p>
       </section>
 
       <section>
         <h2 class="text-lg font-semibold text-neutral-900 dark:text-white">What we measure the discount against</h2>
-        <p class="mt-2">We prefer prices we've actually tracked, in this order:</p>
+        <p class="mt-2">We use the first of these that we have:</p>
         <ol class="mt-2 list-decimal space-y-2 pl-5">
           <li>
-            <strong>Our own price history.</strong> If we've tracked the same retailer's regular price
-            for a product over the past 90 days, we compare against the typical (median) price we
-            observed — excluding any days that were already marked down.
+            <strong>Our own price history.</strong> The typical (median) price we recorded at the same
+            store over the past 90 days, leaving out marked-down days. This needs at least
+            {OWN_HISTORY_MIN_DAYS} days of prices spread over {OWN_HISTORY_MIN_SPAN_DAYS} days or more.
           </li>
           <li>
-            <strong>Another retailer's current price.</strong> If we don't have enough history at the
-            retailer offering the deal, we compare against the lowest price we can verify at another
-            tracked retailer for the same product and condition.
+            <strong>Another store's price.</strong> The lowest new price for the same product that we
+            saw at another store we track in the last {CROSS_STORE_MAX_AGE_DAYS} days.
           </li>
           <li>
-            <strong>The retailer's own claimed price.</strong> If neither of the above is available, we
-            fall back to the retailer's own "was" or MSRP price. These deals are labeled separately as
-            "retailer's claimed price" and attributed to that retailer, because we haven't independently
-            confirmed the number.
+            <strong>The store's own claim.</strong> With neither of those, we use the store's "was",
+            list or MSRP price, and the deal names the store it came from. That number is the store's
+            claim. We have not confirmed that the item ever sold at that price.
           </li>
         </ol>
       </section>
@@ -43,19 +50,33 @@ import { MIN_DISCOUNT_PCT } from '../lib/site-config';
         <h2 class="text-lg font-semibold text-neutral-900 dark:text-white">Used gear</h2>
         <p class="mt-2">
           A used, open-box, or refurbished offer is never compared against its own "was" price. We
-          compare it against the lowest current new price we can verify for the same product — so a
+          compare it against the lowest current new price we can verify for the same product, so a
           used deal always means "cheaper than buying it new right now," never "cheaper than it used to
           be new."
         </p>
       </section>
 
       <section>
-        <h2 class="text-lg font-semibold text-neutral-900 dark:text-white">Two checks before anything goes live</h2>
+        <h2 class="text-lg font-semibold text-neutral-900 dark:text-white">When a deal appears</h2>
         <p class="mt-2">
-          Every deal is confirmed with a second, independent check of the product page — never just the
-          listing page it was first spotted on — before it's published or triggers an alert. If the
-          price changed, the identity of the item doesn't match, or the discount no longer clears
-          {MIN_DISCOUNT_PCT}%, it never gets published.
+          Most deals are published the first time our crawler sees them, often on a store's sale or
+          clearance list. They do not get a second check first. The discount still has to reach the
+          minimum for its list, and the dollar saving has to clear a minimum too.
+        </p>
+        <p class="mt-2">
+          Only unusually large discounts, above {SECOND_LOOK_ABOVE_PCT}%, wait until we see them again at
+          least {SECOND_LOOK_MIN_HOURS} hours later. We treat anything above {REJECT_ABOVE_PCT}% as an error
+          and do not publish it.
+        </p>
+      </section>
+
+      <section>
+        <h2 class="text-lg font-semibold text-neutral-900 dark:text-white">How long a deal stays</h2>
+        <p class="mt-2">
+          Each time the site updates, it leaves out deals we have not seen for {DEAL_STALE_HOURS} hours.
+          A deal also comes off when we see it has sold out or no longer qualifies. Prices can change
+          between our last look and your visit, and a first sighting can be wrong, so check the price at
+          the store before you buy.
         </p>
       </section>
     </div>

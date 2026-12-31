@@ -29,6 +29,14 @@ pytest
 python run.py tick --max-discovery-pages 1
 ```
 
+## Private deals from browser captures
+
+Stores that block automated access (`fpt/private_lane/stores.py`) are only ever read by you, in
+your own browser. `python run.py private-deals` (needs `DATABASE_URL` and migration 022) turns
+those captures into deals in the `private_deals` table and writes `private/private-deals.json`.
+That file is for personal use: it is gitignored, is not part of the public export, and must not be
+published. Discounts in it are the store's own claim.
+
 ## Environment variables
 
 | Var | Purpose |

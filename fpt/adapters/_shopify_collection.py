@@ -27,15 +27,11 @@ request budget:
   Prices on this endpoint are decimal STRINGS (e.g. `"6.39"`), confirmed
   across all three hosts -- `fpt.core.money.parse_price_cents` (built for
   exactly this "$X.YY"/"X.YY" shape) is reused rather than re-implemented.
-  A `DiscoveredItem` is one grid row, not one variant (per the adapter
-  contract in `fpt/core/models.py`): each Shopify "product" in the JSON
-  response can carry many priced variants, so this adapter reduces them to
-  a single representative price (cheapest *available* variant, falling
-  back to cheapest overall if none are available) and sets
-  `price_is_range=True` whenever the product's variants do not all share
-  that one price -- the same "grid shows one price, real per-variant
-  prices are confirmed on the product page" rule jandh's catalog listing
-  and academy's clearance listing already follow.
+  Every variant carries its own price, was-price, availability and SKU, so
+  the collection page yields one `ParsedListing` per variant and no product
+  fetch is needed. It also yields one `DiscoveredItem` per product, used only
+  for discovery bookkeeping (and to enroll a product whose variants could not
+  be read). Pages are requested with `limit=250` until a short page.
 
 - CONFIRM (PRODUCT): `GET /products/<handle>.js`. Returns one product's
   full variant list with `price`/`compare_at_price` as integer CENTS (a
@@ -69,8 +65,9 @@ false discount.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Sequence
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fpt.adapters._shared import (
     find_barcodes,
@@ -104,6 +101,161 @@ from fpt.core.money import parse_price_cents
 # CHANGED via the normal parse path, not raise here.
 _COLLECTION_SENTINELS: tuple[bytes, ...] = (b'"products":[', b'"products": [')
 _PRODUCT_SENTINELS: tuple[bytes, ...] = (b'"variants":[', b'"variants": [')
+
+PAGE_LIMIT = 250  # Shopify's maximum for products.json
+
+
+def with_query(url: str, **params: int) -> str:
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query.update({name: str(value) for name, value in params.items()})
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _availability(raw: Any) -> Availability:
+    """Only a real boolean counts. Anything else is unknown, never in stock."""
+    if raw is True:
+        return Availability.IN_STOCK
+    if raw is False:
+        return Availability.OUT_OF_STOCK
+    return Availability.UNKNOWN
+
+
+# A sale sticker or "no image" tile is not a photo of the product.
+_NOT_A_PHOTO_RE = re.compile(
+    r"(?:^|[_-])(?:badge|icon|logo|banner|placeholder|no[_-]?image|coming[_-]?soon|size[_-]?chart)"
+    r"(?=[_.-]|$)"
+)
+
+
+def _image_url(product: dict[str, Any], variant: dict[str, Any]) -> str:
+    """The variant's photo, else the product's, else "". Badge-like files are
+    used only when there is nothing else."""
+    images = product.get("images") if isinstance(product.get("images"), list) else []
+    found: list[str] = []
+    for image in (variant.get("featured_image"), product.get("featured_image"), *images):
+        src = image.get("src") if isinstance(image, dict) else image
+        if isinstance(src, str) and src:
+            src = f"https:{src}" if src.startswith("//") else src
+            if src.startswith("https://"):
+                found.append(src)
+    photos = [
+        src for src in found
+        if not _NOT_A_PHOTO_RE.search(urlsplit(src).path.rsplit("/", 1)[-1].lower())
+    ]
+    return (photos or found or [""])[0]
+
+
+def _variant_listings(
+    product: dict[str, Any],
+    *,
+    product_url: str,
+    seller_key: str,
+    seller_name: str,
+    to_cents,
+    on_clearance_page: bool,
+) -> list[ParsedListing]:
+    """One listing per variant of one Shopify product, from either JSON shape
+    (`to_cents` reads that shape's prices). A variant without an id has no
+    stable identity and is left out."""
+    title_raw = str(product.get("title") or "")
+    brand_raw = _text(product.get("vendor")) or None
+    product_id = product.get("id")
+    product_code = str(product_id) if product_id is not None else None
+    product_type = _text(product.get("product_type") or product.get("type"))
+    option_names = _option_names(product)
+    variants = [v for v in (product.get("variants") or []) if isinstance(v, dict)]
+
+    listings: list[ParsedListing] = []
+    for variant in variants:
+        if variant.get("id") is None:
+            continue
+        variant_id = str(variant["id"])
+        sku = _text(variant.get("sku"))
+        price_cents = to_cents(variant.get("price"))
+        compare_cents = to_cents(variant.get("compare_at_price"))
+        claimed_cents = (
+            compare_cents
+            if price_cents is not None and compare_cents is not None and compare_cents > price_cents
+            else None
+        )
+        variant_title = _text(variant.get("public_title") or variant.get("title"))
+        if variant_title == "Default Title":
+            variant_title = ""
+        meta = {
+            "_shopify_variant_id": variant_id,
+            "_shopify_sku": sku,
+            "_shopify_product_type": product_type,
+            "_shopify_image_url": _image_url(product, variant),
+            "_shopify_single_variant": "1" if len(variants) == 1 else "",
+        }
+        offer = ParsedOffer(
+            offer_key=f"{seller_key}|{Condition.NEW.value}",
+            condition=Condition.NEW,
+            condition_raw=None,
+            seller_key=seller_key,
+            seller_name=seller_name,
+            seller_type=SellerType.FIRST_PARTY,
+            price_cents=price_cents,
+            shipping_cents=None,
+            claimed_reference_cents=claimed_cents,
+            claimed_reference_kind=ClaimedReferenceKind.COMPARE_AT if claimed_cents is not None else None,
+            # A sale collection's prices are never a "regular price" sample.
+            on_clearance=on_clearance_page or claimed_cents is not None,
+            availability=_availability(variant.get("available")),
+            stock_qty=None,
+            stock_qty_is_floor=False,
+            restock_date=None,
+            unit_count=parse_pack_count(variant_title) or parse_pack_count(title_raw),
+        )
+        listings.append(
+            ParsedListing(
+                retailer_sku=sku or variant_id,
+                retailer_product_code=product_code,
+                url=product_url,
+                title_raw=title_raw,
+                brand_raw=brand_raw,
+                model_raw=None,
+                variant_label_raw=variant_title,
+                attributes_raw=_attributes_from_options(option_names, variant),
+                gtin_raw=find_barcodes(variant),
+                mpn_raw=None,
+                offers=(offer,),
+                source="api_json",
+                product_name=title_raw or None,
+                meta_raw={name: value for name, value in meta.items() if value},
+            )
+        )
+    return listings
+
+
+def parse_collection_variants(
+    body: bytes,
+    *,
+    seller_key: str,
+    seller_name: str,
+    canonical_host: str,
+    allowed_hosts: frozenset[str],
+) -> list[ParsedListing]:
+    """Every variant on a collection page that
+    `parse_collection_products_json` already accepted."""
+    listings: list[ParsedListing] = []
+    for product in json.loads(body)["products"]:
+        if not isinstance(product, dict) or not _text(product.get("handle")):
+            continue
+        url = sanitize_offer_url(
+            f"https://{canonical_host}/products/{product['handle']}", allowed_hosts=allowed_hosts
+        )
+        if url:
+            listings.extend(_variant_listings(
+                product, product_url=url, seller_key=seller_key, seller_name=seller_name,
+                to_cents=_price_string_to_cents, on_clearance_page=True,
+            ))
+    return listings
 
 
 def _price_string_to_cents(raw: Any) -> int | None:
@@ -240,68 +392,12 @@ def parse_product_js(
         return None
     if not isinstance(product, dict):
         return None
-    variants = [v for v in (product.get("variants") or []) if isinstance(v, dict)]
-    if not variants:
+    if not any(isinstance(v, dict) for v in (product.get("variants") or [])):
         return None
-
-    vendor = product.get("vendor")
-    brand_raw = vendor.strip() if isinstance(vendor, str) and vendor.strip() else None
-    title_raw = str(product.get("title") or "")
-    product_id = product.get("id")
-    product_code = str(product_id) if product_id is not None else None
-    option_names = _option_names(product)
-
-    listings: list[ParsedListing] = []
-    for variant in variants:
-        sku = str(variant.get("sku") or "")
-        price_cents = _cents_field_to_int(variant.get("price"))
-        compare_cents = _cents_field_to_int(variant.get("compare_at_price"))
-        claimed_cents = (
-            compare_cents
-            if price_cents is not None and compare_cents is not None and compare_cents > price_cents
-            else None
-        )
-        claimed_kind = ClaimedReferenceKind.COMPARE_AT if claimed_cents is not None else None
-        available = bool(variant.get("available"))
-        variant_title = str(variant.get("public_title") or variant.get("title") or "")
-        gtin_raw = find_barcodes(variant)
-        unit_count = parse_pack_count(variant_title) or parse_pack_count(title_raw)
-
-        offer = ParsedOffer(
-            offer_key=f"{seller_key}|{Condition.NEW.value}",
-            condition=Condition.NEW,
-            condition_raw=None,
-            seller_key=seller_key,
-            seller_name=seller_name,
-            seller_type=SellerType.FIRST_PARTY,
-            price_cents=price_cents,
-            shipping_cents=None,
-            claimed_reference_cents=claimed_cents,
-            claimed_reference_kind=claimed_kind,
-            on_clearance=claimed_cents is not None,
-            availability=Availability.IN_STOCK if available else Availability.OUT_OF_STOCK,
-            stock_qty=None,
-            stock_qty_is_floor=False,
-            restock_date=None,
-            unit_count=unit_count,
-        )
-        listings.append(
-            ParsedListing(
-                retailer_sku=sku,
-                retailer_product_code=product_code,
-                url=product_url,
-                title_raw=title_raw,
-                brand_raw=brand_raw,
-                model_raw=None,
-                variant_label_raw=variant_title,
-                attributes_raw=_attributes_from_options(option_names, variant),
-                gtin_raw=gtin_raw,
-                mpn_raw=None,
-                offers=(offer,),
-                source="api_json",
-            )
-        )
-    return listings
+    return _variant_listings(
+        product, product_url=product_url, seller_key=seller_key, seller_name=seller_name,
+        to_cents=_cents_field_to_int, on_clearance_page=False,
+    )
 
 
 class ShopifyCollectionAdapter:
@@ -311,7 +407,9 @@ class ShopifyCollectionAdapter:
     construct this with their own slug/name/base_url/sale collection
     handle."""
 
-    adapter_version = "1"
+    adapter_version = "2"
+    # Listing pages carry per-variant data, so grid rows are never ingested.
+    reads_variants = True
 
     def __init__(
         self,
@@ -352,6 +450,8 @@ class ShopifyCollectionAdapter:
 
     def build_request(self, task: CrawlTask) -> FetchRequest:
         url = task.url
+        if task.page_type == PageType.CLEARANCE_LISTING:
+            url = with_query(url, limit=PAGE_LIMIT)
         if task.page_type == PageType.PRODUCT:
             # See module docstring: the tracked/enrolled URL is the
             # canonical human-visible product page; the actual fetch goes
@@ -439,15 +539,19 @@ class ShopifyCollectionAdapter:
                     warnings=("products.json sentinel found but body was not the expected shape",),
                     block_signature=None,
                 )
+            request_url = response.request.url
+            next_url = None
+            if len(json.loads(body)["products"]) >= PAGE_LIMIT:
+                page = dict(parse_qsl(urlsplit(request_url).query)).get("page", "1")
+                next_url = with_query(request_url, page=int(page) + 1, limit=PAGE_LIMIT)
             return ParseResult(
                 outcome=ResponseOutcome.OK,
-                listings=(),
+                listings=tuple(parse_collection_variants(
+                    body, seller_key=self.slug, seller_name=self.name,
+                    canonical_host=self.canonical_host, allowed_hosts=self.allowed_hosts,
+                )),
                 discovered=tuple(discovered),
-                # Shopify's `products.json` supports `?page=N` pagination,
-                # but no discovery page configured for these retailers
-                # requests more than the default page -- see backend-coder
-                # HANDOFF, uncertainty MEDIUM.
-                next_page_url=None,
+                next_page_url=next_url,
                 warnings=(),
                 block_signature=None,
             )

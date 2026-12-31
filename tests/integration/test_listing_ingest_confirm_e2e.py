@@ -100,8 +100,8 @@ def test_two_listing_sweeps_reach_active_deal_with_zero_product_fetches(db):
         (retailer_id,),
     )
     deal_row = cur.fetchone()
-    assert deal_row is not None, "expected a CANDIDATE deal after sweep 1"
-    assert deal_row[0] == "CONFIRMING"
+    assert deal_row is not None, "expected a deal after sweep 1"
+    assert deal_row[0] == "ACTIVE"
     assert deal_row[1] == "DEEP_DISCOUNT_CLAIMED"
     assert deal_row[2] == "CLAIMED"
 
@@ -124,7 +124,7 @@ def test_two_listing_sweeps_reach_active_deal_with_zero_product_fetches(db):
         adapter_version="test", crawl_task_id=task2_id,
     )
     assert outcome2.eligible_count == 1
-    assert any(a.kind == "confirmed" for lo in outcome2.outcomes for a in lo.deal_actions)
+    assert any(a.kind == "refreshed" for lo in outcome2.outcomes for a in lo.deal_actions)
 
     # --- Real queried evidence, sweep 2: TWO observations total now, deal
     # is ACTIVE, discount recomputed at confirm time, and still zero

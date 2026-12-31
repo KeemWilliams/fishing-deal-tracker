@@ -1,0 +1,184 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import DealCard from './DealCard.astro';
+import FilterBar from './FilterBar.astro';
+import FeedStatusBanner from './FeedStatusBanner.astro';
+import StoreHealth from './StoreHealth.astro';
+import { loadDeals, loadMeta, loadProductPages, loadSecondTierDeals } from '../lib/feed';
+import { buildCards, type Card, type Tier } from '../lib/cards';
+import { categoryLabel } from '../lib/format';
+import { BASE_URL } from '../lib/site-config';
+import type { Category } from '../lib/types';
+
+interface Props {
+  tier: Tier;
+}
+
+const { tier } = Astro.props;
+const mid = tier === 'mid';
+
+const meta = await loadMeta();
+let top: Card[] = [];
+let lower: Card[] = [];
+let lowerMissing = false;
+let loadError = false;
+try {
+  top = buildCards((await loadDeals()).deals.filter((d) => d.discount_pct >= 50));
+  const second = await loadSecondTierDeals();
+  lowerMissing = second === null;
+  lower = buildCards(second?.deals ?? []);
+} catch (err) {
+  console.error('Deals feed failed to load:', err);
+  loadError = true;
+}
+
+const cards = mid ? lower : top;
+const other = mid ? top : lower;
+const pages = new Set((await loadProductPages()).map((p) => p.slug));
+const showMedia = cards.some((card) => card.image);
+
+const total = (list: Card[]) => list.filter((card) => !card.soldOut).length;
+const order: Category[] = ['rod', 'reel', 'combo', 'hard_bait', 'soft_bait', 'line', 'terminal', 'net', 'electronics', 'kayak', 'apparel', 'other'];
+const categories = order.filter((c) => [...top, ...lower].some((card) => card.category === c));
+
+const names = new Map(meta.retailers.map((r) => [r.slug, r.name]));
+for (const card of cards) if (!names.has(card.stores[0])) names.set(card.stores[0], card.storeName);
+const stores = Array.from(names, ([slug, name]) => ({
+  slug,
+  name,
+  count: cards.filter((card) => !card.soldOut && card.stores.includes(slug)).length,
+})).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
+// Just enough of the other section to say how many of its products match.
+const otherIndex = JSON.stringify(
+  other.map((c) => [c.category, c.stores, c.pct, c.priceCents, c.search, c.verified ? 1 : 0, c.soldOut ? 1 : 0])
+);
+
+const topHref = BASE_URL;
+const midHref = `${BASE_URL}under-50/`;
+const current = meta.retailers.filter((r) => !r.stale).length;
+const title = mid ? 'Smaller markdowns' : 'Clearance tackle';
+---
+
+<BaseLayout title={title}>
+  <div class="wrap">
+    <FeedStatusBanner meta={meta} />
+
+    <nav class="tiers" aria-label="Discount section">
+      <a href={topHref} data-tier-link aria-current={mid ? undefined : 'page'} data-testid="tier-top">
+        <strong>50% off and up</strong> <span class="n">{total(top)}</span>
+      </a>
+      <a href={midHref} data-tier-link aria-current={mid ? 'page' : undefined} data-testid="tier-mid">
+        30 to 49% off <span class="n">{total(lower)}</span>
+      </a>
+    </nav>
+
+    <div class="intro">
+      <h1>{title}</h1>
+      <p class="status">
+        {mid ? '30 to 49% off. Not half off.' : 'Half off or more.'} {current} of {meta.retailers.length} stores up to date.
+        <a href="#stores">See each store</a>
+      </p>
+    </div>
+
+    {loadError ? (
+      <div class="empty" role="alert">
+        <h2>The deals did not load</h2>
+        <p>Something went wrong reading the price feed. Check back shortly.</p>
+      </div>
+    ) : cards.length === 0 ? (
+      <div class="empty">
+        <h2>{mid && lowerMissing ? 'This list is not available yet' : 'No deals right now'}</h2>
+        <p>
+          {mid && lowerMissing
+            ? 'The latest export did not include the 30 to 49% list.'
+            : mid
+              ? 'No store has a 30 to 49% markdown today.'
+              : 'No half-off deals are listed today.'}
+        </p>
+        {other.length > 0 && (
+          <a class="btn" href={mid ? topHref : midHref}>
+            {mid ? 'See 50% off and up' : 'See 30 to 49% off'}
+          </a>
+        )}
+      </div>
+    ) : (
+      <>
+        <search class="search" data-js hidden>
+          <label class="sr-only" for="q">Search deals</label>
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="7.5" cy="7.5" r="5.5"></circle>
+            <path d="M12 12l4.5 4.5"></path>
+          </svg>
+          <input id="q" type="search" placeholder="Search rods, reels, brands, sizes" autocomplete="off" data-testid="search" />
+        </search>
+
+        <nav class="cats" aria-label="Category" data-js hidden>
+          <ul>
+            <li><button type="button" data-cat="all" aria-pressed="true">All</button></li>
+            {categories.map((c) => (
+              <li><button type="button" data-cat={c} aria-pressed="false">{categoryLabel(c)}</button></li>
+            ))}
+          </ul>
+        </nav>
+
+        <div class="layout" id="layout" data-tier={tier} data-other={otherIndex}>
+          <aside id="side" class="side" aria-label="Filters" data-js hidden>
+            <FilterBar tier={tier} stores={stores} />
+          </aside>
+
+          <section aria-labelledby="results-heading" id="results">
+            <h2 class="sr-only" id="results-heading">Deals</h2>
+            <div class="toolbar" data-js hidden>
+              <p class="count" id="count" role="status"></p>
+              <div class="tools">
+                <button type="button" class="btn" id="filters-open" aria-haspopup="dialog" data-testid="filters-open">Filters</button>
+                <label class="sr-only" for="sort">Sort by</label>
+                <select class="btn" id="sort" data-testid="filter-sort">
+                  <option value="best">Best first</option>
+                  <option value="pct">Biggest discount</option>
+                  <option value="save">Most dollars off</option>
+                  <option value="price">Lowest price</option>
+                  <option value="new">Newest</option>
+                </select>
+              </div>
+            </div>
+
+            <ul class:list={['grid', mid && 'lite', !showMedia && 'noimg']} id="grid">
+              {cards.map((card) => (
+                <DealCard card={card} hasPage={pages.has(card.slug)} showMedia={showMedia} />
+              ))}
+            </ul>
+
+            <div class="empty" id="no-match" hidden>
+              <h2>Nothing matches</h2>
+              <p>Try a shorter search, a lower discount or more stores.</p>
+              <button type="button" class="btn primary" id="clear">Clear search and filters</button>
+            </div>
+            <p class="cross" id="cross" role="status" hidden>
+              <a id="cross-link" href={mid ? topHref : midHref}></a>
+            </p>
+            <div class="more" id="more-row" hidden>
+              <button type="button" class="btn" id="more" data-testid="show-more"></button>
+            </div>
+          </section>
+        </div>
+
+        <dialog id="sheet" aria-labelledby="sheet-title">
+          <div class="sheet-head">
+            <h2 id="sheet-title">Filters</h2>
+            <button type="button" class="btn" id="sheet-close">Close</button>
+          </div>
+          <div class="sheet-body" id="sheet-body"></div>
+          <div class="sheet-foot">
+            <button type="button" class="btn" id="reset">Reset</button>
+            <button type="button" class="btn primary" id="apply">Show deals</button>
+          </div>
+        </dialog>
+        <script is:inline src={`${BASE_URL}scripts/list.js`} defer></script>
+      </>
+    )}
+
+    <StoreHealth retailers={meta.retailers} />
+  </div>
+</BaseLayout>

@@ -101,6 +101,36 @@ export async function loadDeals(): Promise<DealsFeed> {
   return readLocalJson<DealsFeed>(dir, 'deals.json');
 }
 
+/**
+ * The 30 to 49.99% file. `null` means this export did not write it, which the
+ * page reports differently from an empty list. Bad JSON still fails the build.
+ */
+export async function loadSecondTierDeals(): Promise<DealsFeed | null> {
+  const dir = feedLocalDir();
+  try {
+    return dir
+      ? await readLocalJson<DealsFeed>(dir, 'deals-30-49.json')
+      : await readSampleJson<DealsFeed>('latest/deals-30-49.json');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/**
+ * Every product that gets a /p/<slug>/ page. The list pages use the same set,
+ * so a card never links to a page that was not built.
+ */
+export async function loadProductPages(): Promise<Product[]> {
+  // Sample mode: every bundled product. A real feed has no product index, so
+  // take the products named by a main-tier deal.
+  if (!feedLocalDir()) return loadAllSampleProducts();
+  const { deals } = await loadDeals();
+  const slugs = Array.from(new Set(deals.map((d) => d.product_slug)));
+  const products = await Promise.all(slugs.map((slug) => loadProduct(slug)));
+  return products.filter((product): product is Product => product !== null);
+}
+
 export async function loadProduct(slug: string): Promise<Product | null> {
   const dir = feedLocalDir();
   try {
@@ -123,7 +153,7 @@ export async function loadAllSampleProducts(): Promise<Product[]> {
 }
 
 /** A feed export older than this is treated as stale in the UI. */
-export const STALE_FEED_THRESHOLD_MS = 6 * 60 * 60 * 1000; // 6h, matches the export cadence in the arch doc
+export const STALE_FEED_THRESHOLD_MS = 36 * 60 * 60 * 1000; // the crawl is daily
 
 export function isFeedStale(generatedAt: string, now: Date = new Date()): boolean {
   const generated = new Date(generatedAt).getTime();

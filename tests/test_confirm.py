@@ -47,11 +47,9 @@ def test_happy_path_confirms_active():
     assert result.reject_reason is None
 
 
-def test_c1_confirm_too_soon_rejected():
-    ctx = _base_ctx(confirming_observed_at=DETECTED_AT + timedelta(minutes=5))
-    result = confirm_candidate(ctx)
-    assert result.status == "REJECTED"
-    assert result.reject_reason == "confirm_too_soon"
+def test_up_to_85_percent_needs_no_waiting_time():
+    result = confirm_candidate(_base_ctx(confirming_observed_at=DETECTED_AT))
+    assert result.status == "ACTIVE"
 
 
 def test_c2_discovery_grid_confirmation_must_be_product_page():
@@ -115,11 +113,10 @@ def test_c6_price_increase_within_tolerance_ok():
     assert result.status == "ACTIVE"
 
 
-def test_c6_price_increase_beyond_tolerance_rejected():
+def test_a_higher_price_that_still_qualifies_publishes():
     ctx = _base_ctx(detected_price_cents=10000, confirming_price_cents=10300)  # +3%
     result = confirm_candidate(ctx)
-    assert result.status == "REJECTED"
-    assert result.reject_reason == "price_changed"
+    assert result.status == "ACTIVE"
 
 
 def test_c6_price_decrease_always_fine():
@@ -178,11 +175,12 @@ def test_c8_unit_count_none_on_either_side_does_not_reject():
     assert result.status == "ACTIVE"
 
 
-def test_c9_held_review_band_85_to_95():
-    ctx = _base_ctx(recomputed_discount_pct=90.0)
-    result = confirm_candidate(ctx)
-    assert result.status == "HELD_REVIEW"
-    assert result.hold_reason == "discount_85_to_95"
+def test_c9_85_to_95_waits_for_a_later_run():
+    early = _base_ctx(recomputed_discount_pct=90.0)  # 15 minutes after detection
+    later = _base_ctx(recomputed_discount_pct=90.0,
+                      confirming_observed_at=DETECTED_AT + timedelta(hours=6))
+    assert confirm_candidate(early).status == "WAIT"
+    assert confirm_candidate(later).status == "ACTIVE"
 
 
 def test_c9_implausible_discount_over_95_rejected():

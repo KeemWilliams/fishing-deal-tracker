@@ -11,9 +11,9 @@ Design reference: `knowledge/architecture/fishing-price-tracker-mvp-architecture
 
 - Astro (static output)
 - Tailwind CSS v4
-- No client-side framework — filtering/sorting on the home page and the stale-feed check are plain
-  JS in `public/scripts/`, since the grid is fully rendered at build time and only needs to
-  show/hide/reorder existing DOM nodes.
+- No client-side framework. Every card is rendered at build time; `public/scripts/list.js` searches,
+  filters, sorts and pages them, `images.js` handles broken photos and `feed-status.js` watches for a
+  stale feed.
 
 ## Running locally
 
@@ -33,8 +33,15 @@ Set `PUBLIC_FEED_BASE_URL` (see `.env.example`) to the base URL the export job p
 `https://data.tackledeals.example/latest`. The site expects, under that base URL:
 
 - `meta.json` — export metadata, retailer health, counts, thresholds
-- `deals.json` — the published deal list (only 50%+ discounts; nothing else is ever included)
+- `deals.json`: the 50%+ deals, listed on `/`
+- `deals-30-49.json`: the 30 to 49.99% deals, listed on `/under-50/`. If an export omits it, that
+  page says the list is not available
 - `products/<slug>.json` — per-product variant/offer/history detail, used by `/p/<slug>/`
+
+The CSP allows `connect-src 'self'` only, so that base URL must be on the site's own origin (the
+Pages workflow uses `/fishing-deal-tracker/feed`). Photos load only from the hosts in `IMAGE_HOSTS`
+(`src/lib/safe-url.ts`); add a new store's host there. The sample feed's `picsum.photos` images are
+not listed, so local dev shows the text plates.
 
 `src/lib/types.ts` mirrors `export.schema.json` and `src/lib/feed.ts` checks `schema_version` at
 build time — a schema bump on the scraper side should fail this site's build loudly rather than
@@ -59,22 +66,14 @@ deployment misconfiguration, not a site bug.
   `apps/fishing-price-tracker-site/` app. The actual repo consolidated into
   `apps/fishing-price-tracker/` with `db/`, `scraper/`, and this `site/` as subfolders. This app
   follows that convention; adjust deploy config accordingly if the two are ever reconciled.
-- **Home page layout**: the doc describes the home page as three fixed sections in order (verified
-  50%+, then retailer-claimed 50%+, then used 50%+ vs new). This build instead renders one unified,
-  filterable/sortable grid (category, retailer, new/used, sort by discount/price/newest), matching
-  the coding task's explicit requirement for those controls. The **default** sort still orders
-  verified deals before claimed before used (ties broken by discount desc), so the lane priority
-  from the doc is preserved until a visitor picks an explicit sort.
+- **Layout**: follows `knowledge/design/fishing-tracker-apple-style-redesign.md`. One card per
+  product (`src/lib/cards.ts`), two discount sections, light and dark from the system setting.
 - **`schema_version`**: pinned to `2` (the version shown in the doc's example payloads). Bump
   `SUPPORTED_SCHEMA_VERSION` in `src/lib/feed.ts` when the export format changes.
-- **Stale-feed threshold**: 6 hours, matching the doc's export cadence ("Export runs at most every
-  30 minutes and only if a deal changed state or 6h passed"). Configurable in `src/lib/feed.ts`.
-- **Price alerts / email signup**: per the coding task, no functional signup form ships yet — the
-  sender postal address needed for CAN-SPAM compliance hasn't been decided. `WatchAlertPlaceholder`
-  renders the eventual form's layout with disabled inputs, and `/watch/*` + `/unsubscribed/` render
-  as inert placeholder pages (the backend endpoints they'd otherwise land from don't exist yet
-  either). Wire these up for real once the API in section 3.5 of the architecture doc ships and a
-  sender address is confirmed.
+- **Stale-feed threshold**: 36 hours, because the crawl is daily. Set in `src/lib/feed.ts` and
+  `public/scripts/feed-status.js`.
+- **Price alerts / email signup**: none yet. `/watch/*` and `/unsubscribed/` are inert placeholder
+  pages.
 - **Product name**: undecided. `SITE_NAME` in `src/lib/site-config.ts` is the single place the
   working name "Tackle Deals" lives; rename there when a real name is chosen.
 - **Outbound retailer links**: plain `<a>` tags, `target="_blank" rel="noopener noreferrer"`, no
@@ -93,7 +92,7 @@ deployment misconfiguration, not a site bug.
 
 - Product page history table is a plain HTML table (not a chart). Fine for MVP; a chart is an
   enhancement.
-- No pagination on the home grid. At MVP deal volumes (tens, not thousands) this is fine; revisit if
-  the feed grows.
+- Each list page renders every card into its HTML and shows 48 at a time. With thousands of products,
+  move to a JSON index.
 - The client-side stale-feed poll (`public/scripts/feed-status.js`) only runs when
   `PUBLIC_FEED_BASE_URL` is set (i.e., never in local/sample mode) — this is intentional, not a bug.

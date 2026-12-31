@@ -1,6 +1,7 @@
 """Deal rule application (architecture doc 6.3). Only three public rules
-exist; nothing under 50% is published, and the threshold is config, not
-code (assumption A6, config/deal_rules.yaml).
+exist. Nothing under the second tier (30%) becomes a deal; the export splits
+the main feed (50% and over) from the rest. Thresholds are config, not code
+(assumption A6, config/deal_rules.yaml).
 """
 
 from __future__ import annotations
@@ -22,6 +23,16 @@ def load_deal_rules(config_path: Path | None = None) -> dict:
     with open(path, "r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh) or {}
     return data.get("deal_rules") or {}
+
+
+def lowest_discount_pct(rules: dict) -> float:
+    """The smallest discount that is a deal at all (either tier)."""
+    return rules.get("second_tier_min_discount_pct", rules.get("min_discount_pct", 50.0))
+
+
+def min_saving_cents(rules: dict, category: str) -> int:
+    by_category = rules.get("min_saving_cents_by_category") or {}
+    return by_category.get(category, rules.get("min_saving_cents", 1000))
 
 
 @dataclass(frozen=True)
@@ -46,10 +57,11 @@ def detect_deep_discount_new(
     price_cents: int,
     verified_reference_cents: int | None,
     rules: dict | None = None,
+    category: str = "other",
 ) -> DealCandidate | None:
     r = rules if rules is not None else load_deal_rules()
-    min_pct = r.get("min_discount_pct", 50.0)
-    min_saving = r.get("min_saving_cents", 1000)
+    min_pct = lowest_discount_pct(r)
+    min_saving = min_saving_cents(r, category)
 
     if condition != Condition.NEW:
         return None
@@ -80,10 +92,11 @@ def detect_deep_discount_claimed(
     on_clearance: bool,
     has_verified_reference: bool,
     rules: dict | None = None,
+    category: str = "other",
 ) -> DealCandidate | None:
     r = rules if rules is not None else load_deal_rules()
-    min_pct = r.get("min_discount_pct", 50.0)
-    min_saving = r.get("min_saving_cents", 1000)
+    min_pct = lowest_discount_pct(r)
+    min_saving = min_saving_cents(r, category)
 
     if condition != Condition.NEW:
         return None
@@ -115,10 +128,11 @@ def detect_used_vs_current_new(
     landed_price_cents: int,
     current_new_reference_cents: int | None,
     rules: dict | None = None,
+    category: str = "other",
 ) -> DealCandidate | None:
     r = rules if rules is not None else load_deal_rules()
-    min_pct = r.get("min_discount_pct", 50.0)
-    min_saving = r.get("min_saving_cents", 1000)
+    min_pct = lowest_discount_pct(r)
+    min_saving = min_saving_cents(r, category)
 
     if condition not in (
         Condition.USED_LIKE_NEW,

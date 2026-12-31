@@ -29,6 +29,22 @@ const RETAILER_ALLOWED_HOSTS: Readonly<Record<string, readonly string[]>> = {
   fishingonline: ['www.fishingonline.com'],
   discounttackle: ['discounttackle.com'],
   rodlocker: ['rodlocker.com'],
+  // Brand and outdoor stores, mirrored from retailers.yaml `allowed_hosts`.
+  abugarcia: ['www.abugarcia.com'],
+  penn: ['www.pennfishing.com'],
+  pflueger: ['pfluegerfishing.com'],
+  uglystik: ['www.uglystik.com'],
+  berkley: ['www.berkley-fishing.com'],
+  shimano: ['fishshop.shimano.com'],
+  gloomis: ['fishshop.shimano.com'],
+  powerpro: ['fishshop.shimano.com'],
+  jackall: ['fishshop.shimano.com'],
+  sportsmans_warehouse: ['www.sportsmans.com'],
+  sportsmans_guide: ['www.sportsmansguide.com'],
+  fishermenssource: ['fishermenssource.com'],
+  thornebros: ['www.thornebros.com'],
+  paddleva: ['paddleva.com'],
+  mossycreek: ['mossycreekflyfishing.com'],
 };
 
 /**
@@ -52,6 +68,64 @@ export function safeRetailerUrl(url: string, retailerSlug: string): string | nul
 
   if (parsed.protocol !== 'https:') return null;
   if (!allowedHosts.includes(parsed.hostname.toLowerCase())) return null;
+
+  return url;
+}
+
+// Product photo hosts. A visitor's browser requests every image URL the feed
+// holds, so an unlisted host could be used to track them: only these are
+// loaded, and the CSP img-src in BaseLayout.astro is built from the same list.
+// cdn.shopify.com is where the Shopify stores' product JSON points; the rest
+// are every `allowed_hosts` entry in config/retailers.yaml. Exact matches only,
+// no wildcards (anyone can register a *.myshopify.com name).
+export const IMAGE_HOSTS: readonly string[] = [
+  'cdn.shopify.com',
+  'www.tacklewarehouse.com',
+  'www.academy.com',
+  'www.jandh.com',
+  'www.fishusa.com',
+  'www.tackledirect.com',
+  'alltackle.com',
+  'www.fishingonline.com',
+  'discounttackle.com',
+  'rodlocker.com',
+  'basspro.com',
+  'www.basspro.com',
+  'cabelas.com',
+  'www.cabelas.com',
+  'dickssportinggoods.com',
+  'www.dickssportinggoods.com',
+  'www.abugarcia.com',
+  'www.pennfishing.com',
+  'pfluegerfishing.com',
+  'www.uglystik.com',
+  'www.berkley-fishing.com',
+  'fishshop.shimano.com',
+  'www.sportsmans.com',
+  'www.sportsmansguide.com',
+  'fishermenssource.com',
+  'www.thornebros.com',
+  'paddleva.com',
+  'mossycreekflyfishing.com',
+];
+
+/**
+ * Returns `url` unchanged if it is an https URL on a listed image host, on the
+ * default port and without credentials. Otherwise `null`, which callers treat
+ * the same as a missing photo.
+ */
+export function safeImageUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password) return null;
+  if (!IMAGE_HOSTS.includes(parsed.hostname)) return null;
 
   return url;
 }

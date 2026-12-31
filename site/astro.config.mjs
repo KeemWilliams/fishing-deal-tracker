@@ -18,6 +18,8 @@ export default defineConfig({
   base: '/fishing-deal-tracker',
   trailingSlash: 'always',
   compressHTML: true,
+  // The CSP meta tag allows no inline <style>.
+  build: { inlineStylesheets: 'never' },
   vite: {
     plugins: [tailwindcss()],
   },

@@ -13,24 +13,18 @@ const stale = isFeedStale(meta.generated_at);
 const feedBaseUrl = import.meta.env.PUBLIC_FEED_BASE_URL ?? '';
 ---
 
-{meta.is_sample_data && (
-  <div class="border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-sm text-amber-800 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-400">
-    Sample data for local development — these are not real deals.
-  </div>
-)}
+{meta.is_sample_data && <div class="banner">Sample data for local development. These are not real deals.</div>}
 
 <div
+  class="banner"
   id="feed-status-banner"
   role="status"
   data-generated-at={meta.generated_at}
   data-feed-base-url={feedBaseUrl}
-  class:list={[
-    'border-b px-4 py-2 text-center text-sm',
-    stale ? 'border-red-200 bg-red-50 text-red-800 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-400' : 'hidden',
-  ]}
   hidden={!stale}
+>
   <span id="feed-status-text">
-    Our last successful check was {formatAbsoluteTime(meta.generated_at)}. Prices below may be out of date.
+    The last full check was {formatAbsoluteTime(meta.generated_at)}. Confirm the price at the store before you buy.
   </span>
 </div>
 

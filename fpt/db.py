@@ -48,6 +48,7 @@ def connect() -> Iterator["psycopg.Connection"]:
     except Exception as exc:  # noqa: BLE001
         raise DatabaseUnavailable(f"could not connect: {exc}") from exc
 
+    conn._fpt_owned = True
     try:
         yield conn
         conn.commit()
@@ -56,6 +57,15 @@ def connect() -> Iterator["psycopg.Connection"]:
         raise
     finally:
         conn.close()
+
+
+def enable_incremental_commits(conn) -> None:
+    """Makes each `conn.transaction()` block commit on its own, so a killed run
+    keeps the work already done. Only a connection `connect()` opened is
+    switched; one borrowed from a caller keeps that caller's transaction, and
+    the blocks become savepoints inside it."""
+    if getattr(conn, "_fpt_owned", False):
+        conn.autocommit = True
 
 
 def table_exists(conn, table_name: str) -> bool:

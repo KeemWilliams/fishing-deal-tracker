@@ -154,6 +154,10 @@ class ParsedListing:  # one retailer SKU = one variant at that retailer
     mpn_raw: str | None
     offers: Sequence[ParsedOffer]  # at least one when outcome OK
     source: Literal["jsonld", "html_text", "api_json"]
+    # Store title to name the product after, when the variant label is not it.
+    product_name: str | None = None
+    # Stored in listings.attributes_raw only, never used as a variant attribute.
+    meta_raw: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

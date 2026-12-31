@@ -1,10 +1,28 @@
 # Deal detection thresholds (architecture doc section 6). The headline
 # threshold is config, not code (assumption A6).
 deal_rules:
+  # Two tiers, compared after rounding the discount to 2 decimals. The main feed
+  # carries min_discount_pct and over; second_tier up to it goes to its own file.
   min_discount_pct: 50.0
-  min_saving_cents: 1000          # a $12 lure at $6 is not the product
-  held_review_upper_pct: 85.0     # <=85% publishes automatically
-  implausible_discount_pct: 95.0  # >95% rejected outright; 85-95% HELD_REVIEW
+  second_tier_min_discount_pct: 30.0
+  min_saving_cents: 1000          # any category not listed below
+  min_saving_cents_by_category:
+    rod: 1000
+    reel: 1000
+    combo: 1000
+    net: 1000
+    other: 1000
+    electronics: 5000
+    kayak: 5000
+    soft_bait: 200
+    hard_bait: 200
+    line: 200
+    terminal: 200
+    tackle_storage: 500
+    tools: 300
+    waders: 1000
+  publish_on_first_sight_upper_pct: 85.0  # above this a later run must see it again
+  implausible_discount_pct: 95.0          # >95% rejected outright
   claimed_inflated_ratio: 1.25    # claimed > 1.25x verified reference -> flagged inflated
   reference:
     own_history_min_days: 21
@@ -12,14 +30,17 @@ deal_rules:
     own_history_window_days: 90
     cross_retailer_max_age_days: 7
   confirm:
-    min_delay_minutes: 10         # C1
-    deadline_hours: 3
-    max_price_increase_pct: 2.0   # C6
+    # Only for discounts above publish_on_first_sight_upper_pct. The gap keeps
+    # two sightings in one run from counting; runs are 12 hours apart, and
+    # expiry.confirm_stale_hours (48) is the upper limit.
+    second_sighting_min_hours: 6
+    max_price_increase_pct: 2.0   # a published deal whose price rose more is re-evaluated
   expiry:
-    # H2: an ACTIVE deal expires if no fresh OK observation lands within
-    # this window (fpt.store.deals.expire_stale_deals, called once per
-    # tick) -- the "not_observed" trigger from architecture 6.3.
-    stale_hours: 24
+    # An ACTIVE deal expires, and is left out of the export, if its offer has
+    # no OK observation within stale_hours. A CANDIDATE or CONFIRMING deal
+    # older than confirm_stale_hours is rejected (confirm_stale).
+    stale_hours: 36
+    confirm_stale_hours: 48
   observation_guards:
     large_move_min_pct: 35.0      # below this fraction of last OK price -> SUSPECT large_move
     large_move_max_pct: 300.0     # above this multiple of last OK price -> SUSPECT large_move

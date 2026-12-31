@@ -119,10 +119,16 @@ class TestBuildDeal:
         deal = build.build_deal(row)
         assert deal["seller_type"] == "FIRST_PARTY"
 
-    def test_backorder_and_unknown_availability_map_to_out_of_stock(self):
-        for raw in ("BACKORDER", "UNKNOWN"):
+    def test_only_confirmed_unavailability_is_published_as_out_of_stock(self):
+        for raw in ("OUT_OF_STOCK", "BACKORDER"):
             deal = build.build_deal(_base_deal_row(availability=raw))
             assert deal["availability"] == "OUT_OF_STOCK"
+
+    def test_unknown_availability_does_not_hide_a_deal(self):
+        """The site hides OUT_OF_STOCK by default."""
+        for raw in ("UNKNOWN", None):
+            deal = build.build_deal(_base_deal_row(availability=raw))
+            assert deal["availability"] == "IN_STOCK"
 
     def test_missing_confirmed_at_falls_back_to_detected_at(self):
         row = _base_deal_row(confirmed_at=None, last_observed_at=None)
@@ -192,9 +198,9 @@ class TestBuildMeta:
         assert meta_row["health"] == "HEALTHY"
         assert meta_row["stale"] is False
 
-    def test_stale_after_12h_no_successful_fetch(self):
+    def test_stale_after_36h_no_successful_fetch(self):
         now = datetime(2026, 9, 12, 12, 0, 0, tzinfo=timezone.utc)
-        row = self._retailer_row(last_successful_fetch_at=datetime(2026, 9, 11, 23, 0, 0, tzinfo=timezone.utc))
+        row = self._retailer_row(last_successful_fetch_at=datetime(2026, 9, 10, 23, 0, 0, tzinfo=timezone.utc))
         meta_row = build.build_retailer_meta(row, now=now)
         assert meta_row["stale"] is True
         assert meta_row["health"] == "DEGRADED"

@@ -18,6 +18,8 @@ FAST, NETWORK-FREE test suite:
 
 from datetime import datetime, timezone
 
+import pytest
+
 import fpt.cli as cli_module
 import fpt.fetch.url_safety as url_safety_module
 from fpt.core.models import FetchResponse
@@ -61,6 +63,16 @@ class _StubFetcher:
             egress_mode="DIRECT",
             snapshot_ref=f"stub:{request.url}",
         )
+
+
+@pytest.fixture(autouse=True)
+def _only_tackle_warehouse(monkeypatch):
+    """These tests are about the tick itself, so they do not depend on which
+    stores config/retailers.yaml happens to enable today."""
+    retailers = cli_module._load_yaml(cli_module.CONFIG_DIR / "retailers.yaml")["retailers"]
+    tackle_warehouse = next(r for r in retailers if r["slug"] == "tackle_warehouse")
+    monkeypatch.setattr(cli_module, "_enabled_retailers",
+                        lambda: [{**tackle_warehouse, "enabled": True}])
 
 
 def test_run_tick_dry_run_produces_observations(monkeypatch, tmp_path):

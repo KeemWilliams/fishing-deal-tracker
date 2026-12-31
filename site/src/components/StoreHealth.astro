@@ -1,0 +1,26 @@
+---
+import type { RetailerMeta } from '../lib/types';
+import { formatDay } from '../lib/format';
+
+interface Props {
+  retailers: RetailerMeta[];
+}
+
+const { retailers } = Astro.props;
+const behind = retailers.filter((r) => r.stale).length;
+
+function note(store: RetailerMeta): string {
+  if (!store.last_successful_fetch_at) return 'Not checked yet';
+  const day = formatDay(store.last_successful_fetch_at);
+  return store.stale ? `Behind, last checked ${day}` : `Checked ${day}`;
+}
+---
+
+<details class="health" id="stores">
+  <summary>Store checks: {retailers.length - behind} up to date, {behind} behind</summary>
+  <ul>
+    {retailers.map((store) => (
+      <li><span>{store.name}</span><span>{note(store)}</span></li>
+    ))}
+  </ul>
+</details>

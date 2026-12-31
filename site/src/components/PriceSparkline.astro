@@ -50,31 +50,11 @@ const trendLabel =
     ? `Price history from ${formatCents(first.price_cents)} to ${formatCents(last.price_cents)} over the tracked period.`
     : 'Not enough price history to chart a trend yet.';
 
-const gradientId = `spark-fill-${Math.round(min)}-${Math.round(max)}-${points.length}`;
-
-// Hardcoded to match --color-accent-500 in global.css. SVG presentation
-// attributes (stop-color, stroke) don't reliably resolve var(...) across
-// browsers, so this can't just reference the CSS custom property directly.
-const ACCENT = '#ff6a3d';
 ---
 
-{points.length >= 2 ? (
-  <svg
-    viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-    class="h-20 w-full max-w-xs"
-    role="img"
-    aria-label={trendLabel}
-    preserveAspectRatio="none"
-  >
-    <defs>
-      <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color={ACCENT} stop-opacity="0.28"></stop>
-        <stop offset="100%" stop-color={ACCENT} stop-opacity="0"></stop>
-      </linearGradient>
-    </defs>
-    <path d={areaPath} fill={`url(#${gradientId})`}></path>
-    <path d={linePath} fill="none" stroke={ACCENT} stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+{points.length >= 2 && (
+  <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} class="spark" role="img" aria-label={trendLabel} preserveAspectRatio="none">
+    <path d={areaPath} fill="currentColor" fill-opacity="0.08"></path>
+    <path d={linePath} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
   </svg>
-) : (
-  <p class="text-xs text-neutral-400 dark:text-neutral-500">{trendLabel}</p>
 )}

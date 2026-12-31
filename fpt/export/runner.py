@@ -3,12 +3,10 @@ versioned -> integrity gate -> promote. Wired to `fpt export` in
 fpt/cli.py.
 
 Scope note on the integrity gate: the architecture doc (3.4) describes five
-gate conditions computed against the *previous* export (>30% product/offer
-swing, all-retailers-stale, >3% suspect deal rate, >20% of deals moving
-discount_pct by 10+ points, schema validation). This task implements the
-two that are checkable from data already produced in this run without a
-persisted export-history table (which is Database Engineer scope): schema
-validation, and all-retailers-stale. The size-swing and discount-drift
+gate conditions. Two are implemented: schema validation, and a check that the
+feed has not dropped deals the database says are live. Stale stores do not
+block, so that expired deals drop off the page while crawls are failing; meta
+carries each store's stale flag instead. The size-swing and discount-drift
 gates need the previous export's counts/deals for comparison; `read_latest`
 lets a future pass add them by reading back `latest/meta.json` and
 `latest/deals.json` before promoting -- deliberately left as a follow-up,
@@ -27,6 +25,13 @@ import psycopg
 from fpt.export import build, queries
 from fpt.export.storage import Storage
 from fpt.export.validate import ExportValidationError, validate_deals_feed, validate_meta, validate_product
+
+# Deals under the main threshold, kept out of deals.json. Nothing on the site
+# reads this file yet.
+SECOND_TIER_FILE = "deals-30-49.json"
+
+# Below this share of the fresh ACTIVE deals, the feed is treated as broken.
+MIN_PUBLISHED_SHARE = 0.5
 
 
 @dataclass
@@ -47,7 +52,7 @@ def build_export_documents(conn: "psycopg.Connection", *, generated_at: datetime
     products/<slug>.json as in-memory dicts. Raises `ExportValidationError`
     if any document fails schema validation -- callers treat that as a
     hard stop, never a partial publish."""
-    deal_rows = queries.fetch_active_deal_rows(conn)
+    deal_rows = queries.fetch_active_deal_rows(conn, now=generated_at)
     deals_feed = build.build_deals_feed(deal_rows, generated_at=generated_at)
     validate_deals_feed(deals_feed)
 
@@ -79,20 +84,17 @@ def build_export_documents(conn: "psycopg.Connection", *, generated_at: datetime
     return meta, deals_feed, products_json
 
 
-def _integrity_gate_failures(meta: dict, deals_feed: dict) -> list[str]:
-    failures = []
-    if meta["retailers"] and all(r["stale"] for r in meta["retailers"]):
-        failures.append("all retailers stale (no successful fetch in 12h)")
-    # L4: an empty feed is far more likely to mean a broken query, a
-    # cascading rejection wave, or a bad deploy than "genuinely zero deals
-    # right now" -- refuse to promote it over a previously-good `latest`
-    # without an explicit --force. Schema validation (build_export_
-    # documents, called unconditionally before this function ever runs)
-    # still always executes even when --force is passed, since --force
-    # only ever bypasses THIS gate, never the schema checks.
-    if not deals_feed["deals"]:
-        failures.append("empty deals feed (0 ACTIVE deals) -- pass --force to publish anyway")
-    return failures
+def _integrity_gate_failures(deals_feed: dict, *, fresh_active_count: int) -> list[str]:
+    """An empty feed is published when it is genuinely empty. It is refused,
+    like a feed missing most deals, when the database holds fresh ACTIVE deals
+    the export query did not return."""
+    published = sum(1 for deal in deals_feed["deals"] if deal["lane"] != "USED")
+    if published < fresh_active_count * MIN_PUBLISHED_SHARE:
+        return [
+            f"feed holds {published} of {fresh_active_count} fresh ACTIVE deals: "
+            "the export query is dropping rows"
+        ]
+    return []
 
 
 def run_export(
@@ -110,9 +112,17 @@ def run_export(
     except ExportValidationError as exc:
         return ExportOutcome(export_id="", promoted=False, gate_failures=[str(exc)])
 
+    second_rows = queries.fetch_active_deal_rows(conn, now=generated_at, second_tier=True)
+    second_feed = build.build_deals_feed(second_rows, generated_at=generated_at)
+    try:
+        validate_deals_feed(second_feed)
+    except ExportValidationError as exc:
+        return ExportOutcome(export_id="", promoted=False, gate_failures=[str(exc)])
+
     files: dict[str, bytes] = {
         "meta.json": _dumps(meta),
         "deals.json": _dumps(deals_feed),
+        SECOND_TIER_FILE: _dumps(second_feed),
     }
     for slug, doc in products_json.items():
         files[f"products/{slug}.json"] = _dumps(doc)
@@ -124,7 +134,10 @@ def run_export(
 
     storage.write_versioned(export_id, files)
 
-    gate_failures = [] if force else _integrity_gate_failures(meta, deals_feed)
+    gate_failures = [] if force else _integrity_gate_failures(
+        deals_feed,
+        fresh_active_count=queries.fetch_fresh_active_deal_count(conn, now=generated_at),
+    )
     if gate_failures:
         return ExportOutcome(
             export_id=export_id,

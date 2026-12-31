@@ -1,12 +1,10 @@
-"""Two-fetch confirmation (architecture doc 6.4, checks C1-C10).
+"""Publish checks for a deal (architecture doc 6.4, checks C2-C10).
 
-A CANDIDATE becomes ACTIVE only if a CONFIRM observation satisfies ALL
-checks below. This module is pure: given a `ConfirmContext` built by the
-caller from the detecting and confirming observations plus a freshly
-resolved reference, it returns either an ACTIVE/HELD_REVIEW verdict or a
-REJECTED verdict with the specific reason code from the architecture's
-table -- so a downstream reviewer or test can point at exactly which
-check failed.
+A candidate is checked against an observation of its offer. On first sight that
+is the detecting observation itself; above `publish_on_first_sight_upper_pct`
+the verdict is WAIT until an observation at least `second_sighting_min_hours`
+later passes the same checks. This module is pure: given a `ConfirmContext` it
+returns ACTIVE, WAIT, or REJECTED with a specific reason code.
 """
 
 from __future__ import annotations
@@ -71,26 +69,20 @@ class ConfirmContext:
     # against.
     reference_cents: int | None = None
 
-    min_delay_minutes: int = 10
-    max_price_increase_pct: float = 2.0
+    second_sighting_min_hours: int = 6
     min_discount_pct: float = 50.0
-    held_review_upper_pct: float = 85.0
+    min_saving_cents: int = 0
+    publish_on_first_sight_upper_pct: float = 85.0
     implausible_discount_pct: float = 95.0
 
 
 @dataclass(frozen=True)
 class ConfirmResult:
-    status: str  # "ACTIVE" | "HELD_REVIEW" | "REJECTED"
+    status: str  # "ACTIVE" | "WAIT" | "REJECTED"
     reject_reason: str | None = None
-    hold_reason: str | None = None
 
 
 def confirm_candidate(ctx: ConfirmContext) -> ConfirmResult:
-    # C1: separate fetch at least min_delay_minutes after detection.
-    min_gap = timedelta(minutes=ctx.min_delay_minutes)
-    if ctx.confirming_observed_at - ctx.detected_at < min_gap:
-        return ConfirmResult(status="REJECTED", reject_reason="confirm_too_soon")
-
     # C2: if detected from a discovery grid, confirmation must come from
     # the product page, never the grid again.
     if ctx.detected_via == "DISCOVERY_GRID" and ctx.confirming_page_type != "PRODUCT":
@@ -126,14 +118,11 @@ def confirm_candidate(ctx: ConfirmContext) -> ConfirmResult:
         if other_reasons:
             return ConfirmResult(status="REJECTED", reject_reason=f"quality:{other_reasons[0]}")
 
-    # C6: confirming price within +2% of detected price (lower is fine).
-    max_allowed = ctx.detected_price_cents * (1 + ctx.max_price_increase_pct / 100.0)
-    if ctx.confirming_price_cents > max_allowed:
-        return ConfirmResult(status="REJECTED", reject_reason="price_changed")
-
     # C7: recomputed discount still >= threshold.
     if ctx.recomputed_discount_pct < ctx.min_discount_pct:
         return ConfirmResult(status="REJECTED", reject_reason="below_threshold_on_confirm")
+    if ctx.reference_cents and ctx.reference_cents - ctx.confirming_price_cents < ctx.min_saving_cents:
+        return ConfirmResult(status="REJECTED", reject_reason="below_min_saving")
 
     # C8: reference used is for the same variant_key, unit_count, and
     # condition group -- the reference OFFER's own identity (from the
@@ -163,11 +152,15 @@ def confirm_candidate(ctx: ConfirmContext) -> ConfirmResult:
     if ctx.category_floor_cents is not None and ctx.confirming_price_cents_for_floor < ctx.category_floor_cents:
         return ConfirmResult(status="REJECTED", reject_reason="below_floor")
 
-    # C9: discount band decides ACTIVE / HELD_REVIEW / REJECTED.
+    # C9: discount band decides ACTIVE / WAIT / REJECTED.
     if ctx.recomputed_discount_pct > ctx.implausible_discount_pct:
         return ConfirmResult(status="REJECTED", reject_reason="implausible_discount")
-    if ctx.recomputed_discount_pct > ctx.held_review_upper_pct:
-        return ConfirmResult(status="HELD_REVIEW", hold_reason="discount_85_to_95")
+    waited = ctx.confirming_observed_at - ctx.detected_at
+    if (
+        ctx.recomputed_discount_pct > ctx.publish_on_first_sight_upper_pct
+        and waited < timedelta(hours=ctx.second_sighting_min_hours)
+    ):
+        return ConfirmResult(status="WAIT")
 
     return ConfirmResult(status="ACTIVE")
 

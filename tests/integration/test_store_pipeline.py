@@ -189,7 +189,7 @@ def test_jandh_reference_source_persists_gtin_for_cross_retailer_matching(db):
 # ---------------------------------------------------------------------------
 
 
-def test_deal_only_active_after_confirmation_never_on_first_detection(db):
+def test_a_deal_is_active_on_first_detection_and_refreshed_after(db):
     cur = db.cursor()
     retailer_id = _retailer_id(cur, "tackle_warehouse")
 
@@ -238,19 +238,22 @@ def test_deal_only_active_after_confirmation_never_on_first_detection(db):
     )
     assert any(a.kind == "candidate_created" for a in detect_outcome.deal_actions)
 
-    cur.execute("SELECT status, confirming_observation_id FROM deals WHERE offer_id = %s", (offer_id,))
-    status, confirming_obs_id = cur.fetchone()
-    assert status == "CONFIRMING"
-    assert confirming_obs_id is None  # never ACTIVE on first detection
+    cur.execute(
+        "SELECT status, confirming_observation_id, detected_observation_id FROM deals WHERE offer_id = %s",
+        (offer_id,),
+    )
+    status, confirming_obs_id, detected_obs_id = cur.fetchone()
+    assert status == "ACTIVE"
+    assert confirming_obs_id == detected_obs_id
 
-    # Confirm: second fetch 15 minutes later, same price.
+    # Second fetch 15 minutes later, same price.
     confirm_at = detect_at + timedelta(minutes=15)
     confirm_response = _response(PageType.PRODUCT, body, url, snapshot_ref="snap-confirm", fetched_at=confirm_at)
     confirm_outcome = ingest_parsed_listing(
         db, retailer_id=retailer_id, retailer_slug="tackle_warehouse", category="rod",
         listing=discounted_listing, response=confirm_response, adapter_version=TackleWarehouseAdapter.adapter_version,
     )
-    assert any(a.kind == "confirmed" and a.confirm_status == "ACTIVE" for a in confirm_outcome.deal_actions)
+    assert any(a.kind == "refreshed" for a in confirm_outcome.deal_actions)
 
     cur.execute("SELECT status, confirming_observation_id, confirmed_at FROM deals WHERE offer_id = %s", (offer_id,))
     status, confirming_obs_id, confirmed_at = cur.fetchone()
@@ -410,7 +413,20 @@ def test_active_deal_expires_when_offer_goes_out_of_stock(db):
         db, retailer_id=retailer_id, retailer_slug="tackle_warehouse", category="rod",
         listing=discounted_listing, response=confirm_response, adapter_version=TackleWarehouseAdapter.adapter_version,
     )
-    assert any(a.confirm_status == "ACTIVE" for a in confirm_outcome.deal_actions)
+    assert any(a.kind == "refreshed" for a in confirm_outcome.deal_actions)
+    cur.execute("SELECT status FROM deals WHERE offer_id = %s", (offer_id,))
+    assert cur.fetchone()[0] == "ACTIVE"
+
+    # A page that does not say whether it is in stock is not a sell-out.
+    unknown_offer = dataclasses.replace(discounted_offer, availability=Availability.UNKNOWN)
+    unknown_response = _response(
+        PageType.PRODUCT, body, url, snapshot_ref="snap-h2-unknown", fetched_at=confirm_at + timedelta(hours=1),
+    )
+    ingest_parsed_listing(
+        db, retailer_id=retailer_id, retailer_slug="tackle_warehouse", category="rod",
+        listing=dataclasses.replace(discounted_listing, offers=(unknown_offer,)),
+        response=unknown_response, adapter_version=TackleWarehouseAdapter.adapter_version,
+    )
     cur.execute("SELECT status FROM deals WHERE offer_id = %s", (offer_id,))
     assert cur.fetchone()[0] == "ACTIVE"
 

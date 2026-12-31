@@ -20,7 +20,7 @@ import urllib.robotparser
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
-IDENTIFIED_USER_AGENT = "FishPriceBot/0.1 (+https://PRODUCT_DOMAIN/bot; bot@PRODUCT_DOMAIN)"
+from fpt.fetch.identity import BOT_TOKEN
 
 # A blanket disallow ("/") for any of these token groups is treated as the
 # site stating its position toward automated agents -- we do not argue our
@@ -56,7 +56,7 @@ def check_admission(
     base_url: str,
     path: str,
     fetch_text,
-    identified_user_agent: str = IDENTIFIED_USER_AGENT,
+    identified_user_agent: str = BOT_TOKEN,
 ) -> RobotsCheck:
     """Evaluate admission rule items 1 and 2 for a single path.
 
@@ -91,7 +91,9 @@ def check_admission(
         if not parser.can_fetch(ua, full_url):
             return RobotsCheck(
                 allowed=False,
-                reason=f"disallowed_for_ua:{ua}",
+                # The product token only: the full string carries the contact email,
+                # and reasons are printed to run logs.
+                reason=f"disallowed_for_ua:{ua.split('/')[0]}",
                 robots_txt_sha256=digest,
             )
 

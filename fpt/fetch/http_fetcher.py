@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from fpt.core.models import FetchRequest, FetchResponse
 from fpt.fetch.fetcher import EgressConfig, FetchTransportError
@@ -23,16 +26,60 @@ from fpt.fetch.snapshots import snapshot_ref_for, write_snapshot
 logger = logging.getLogger(__name__)
 
 # Security review M3: cap how many bytes a single response body may carry.
-# scrapling's plain `Fetcher.get` downloads the full body before returning
-# control here, so this is a post-download guard rather than a true
-# streaming cap (flagged as a HANDOFF limitation) -- but it still stops an
-# oversized/hostile response from ever reaching the adapter parser, the
-# snapshot writer, or the DB.
-MAX_BODY_BYTES = 5 * 1024 * 1024  # 5 MB
+# The cap is enforced WHILE downloading (`_CappedBody`), on decompressed
+# bytes, so an oversized, hostile or compression-bomb response is aborted
+# instead of being buffered first.
+#
+# The original cap was 5 MB for every response: no product or listing page
+# needs more, and a small container cannot afford a large one. It stopped
+# fitting one endpoint only: a full Shopify `products.json?limit=250` page was
+# measured at 8.65 MB, and a store with many variants per product can be
+# larger. So the default stays low and only that endpoint gets more room.
+MAX_BODY_BYTES = 8 * 1024 * 1024
+MAX_SHOPIFY_LISTING_BYTES = 24 * 1024 * 1024
+
+# Attempts per request on a transport error (an over-cap body is never retried).
+TRANSPORT_ATTEMPTS = 3
+RETRY_DELAY_S = 1.0
 
 # Security review M3: cap redirect hops scrapling's underlying HTTP client
 # will follow for one request.
 MAX_REDIRECTS = 5
+
+
+def max_body_bytes_for(url: str) -> int:
+    """The download cap for a request URL."""
+    if urlsplit(url).path.endswith("/products.json"):
+        return MAX_SHOPIFY_LISTING_BYTES
+    return MAX_BODY_BYTES
+
+
+def _too_large(cap: int) -> FetchTransportError:
+    return FetchTransportError("connection", f"response body exceeds the cap of {cap} bytes (MAX_BODY_BYTES)")
+
+
+class _CappedBody:
+    """curl write callback that keeps at most `cap` bytes."""
+
+    def __init__(self, cap: int):
+        self.cap = cap
+        self.size = 0
+        self.overflowed = False
+        self._chunks: list[bytes] = []
+
+    def write(self, chunk: bytes) -> int:
+        self.size += len(chunk)
+        if self.size > self.cap:
+            self.overflowed = True
+            self._chunks.clear()
+            return 0  # fewer bytes than offered: curl aborts the transfer
+        self._chunks.append(bytes(chunk))
+        return len(chunk)
+
+    def take(self) -> bytes:
+        body = b"".join(self._chunks)
+        self._chunks.clear()
+        return body
 
 
 class HttpFetcher:
@@ -97,13 +144,11 @@ class HttpFetcher:
         raw_headers = dict(getattr(response, "headers", {}) or {})
         elapsed_ms = int(getattr(response, "elapsed_ms", 0) or 0)
 
-        # Security review M3: an oversized (or hostile) body never reaches
-        # the adapter parser, the snapshot writer, or the DB -- treat it
-        # exactly like any other transport failure.
-        if len(body) > MAX_BODY_BYTES:
-            raise FetchTransportError(
-                "connection", f"response body exceeds MAX_BODY_BYTES ({len(body)} > {MAX_BODY_BYTES})"
-            )
+        # Security review M3: backstop for the browser path, which has no
+        # streaming cap. The plain path already aborted during download.
+        cap = max_body_bytes_for(request.url)
+        if len(body) > cap:
+            raise _too_large(cap)
 
         # Security review M5 originally treated any snapshot write failure as
         # a FAILED FETCH (raising here) specifically to avoid the OLD
@@ -163,11 +208,20 @@ class HttpFetcher:
     def _do_fetch(self, request: FetchRequest, headers: dict, proxy_url: str | None, timeout_s: float):
         """Isolated for testability: tests monkeypatch this rather than the
         network. Uses scrapling's plain `Fetcher` (never StealthyFetcher)
-        unless `use_stealth` was explicitly set on this instance."""
+        unless `use_stealth` was explicitly set on this instance.
+
+        The crawler is identified and honest: only our own headers (plus
+        curl's Host/Accept/Accept-Encoding) go out. Scrapling's defaults add a
+        fake Google referer (`stealthy_headers`) and a Chrome header and TLS
+        fingerprint (`impersonate`), so both are switched off here."""
         if self.use_stealth:
             from scrapling.fetchers import StealthyFetcher
 
-            kwargs = {"headers": headers, "timeout": timeout_s}
+            kwargs = {
+                "useragent": headers["User-Agent"],
+                "google_search": False,
+                "timeout": timeout_s * 1000,  # the browser fetcher counts milliseconds
+            }
             if proxy_url:
                 kwargs["proxy"] = proxy_url
             return StealthyFetcher.fetch(request.url, **kwargs)
@@ -178,7 +232,32 @@ class HttpFetcher:
         # fpt/fetch/url_safety.py's post-fetch check of `final_url`, a
         # malicious or misconfigured redirect chain can neither run away
         # indefinitely nor land somewhere off the retailer's allowlist.
-        kwargs = {"headers": headers, "timeout": timeout_s, "max_redirects": MAX_REDIRECTS}
+        kwargs = {
+            "headers": headers,
+            "timeout": timeout_s,
+            "max_redirects": MAX_REDIRECTS,
+            "stealthy_headers": False,
+            "impersonate": None,
+            # Retried below: a retry inside scrapling would reuse the buffer.
+            "retries": 1,
+        }
         if proxy_url:
             kwargs["proxy"] = proxy_url
-        return Fetcher.get(request.url, **kwargs)
+
+        cap = max_body_bytes_for(request.url)
+        for attempt in range(1, TRANSPORT_ATTEMPTS + 1):
+            body = _CappedBody(cap)
+            try:
+                response = Fetcher.get(request.url, content_callback=body.write, **kwargs)
+            except Exception:
+                if body.overflowed:
+                    raise _too_large(cap) from None
+                if attempt == TRANSPORT_ATTEMPTS:
+                    raise
+                time.sleep(RETRY_DELAY_S)
+                continue
+            if body.overflowed:
+                raise _too_large(cap)
+            return SimpleNamespace(
+                body=body.take(), status=response.status, url=response.url, headers=response.headers
+            )

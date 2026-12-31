@@ -17,9 +17,11 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from fpt.deals.expiry_config import load_expiry_config
+
 MIN_DISCOUNT_PCT = 50
 HISTORY_WINDOW_DAYS = 90
-STALE_AFTER_HOURS = 12  # architecture doc 3.4 integrity gate: "all retailers stale (no successful fetch in 12h)"
+STALE_AFTER_HOURS = load_expiry_config().stale_hours  # one age limit for deals, offers and stores
 DEGRADED_BLOCK_RATE = 0.20  # matches the breaker's block_rate_threshold convention (config/retailers.yaml)
 
 # --- Enum gaps between the DB schema and site/src/lib/types.ts ---------
@@ -36,15 +38,16 @@ _SELLER_TYPE_MAP = {
 }
 
 # availability: DB has IN_STOCK | OUT_OF_STOCK | STORE_ONLY | BACKORDER | UNKNOWN;
-# site's Availability is only IN_STOCK | STORE_ONLY | OUT_OF_STOCK. BACKORDER
-# and UNKNOWN both collapse to OUT_OF_STOCK -- the conservative choice: never
-# imply a shopper can buy it now when we aren't sure. MEDIUM uncertainty.
+# site's Availability is only IN_STOCK | STORE_ONLY | OUT_OF_STOCK, and the site
+# hides OUT_OF_STOCK by default. So only a confirmed out-of-stock (or
+# backorder) may map there. UNKNOWN means the store did not say: the deal stays
+# visible, and the site prints no stock label for IN_STOCK.
 _AVAILABILITY_MAP = {
     "IN_STOCK": "IN_STOCK",
     "STORE_ONLY": "STORE_ONLY",
     "OUT_OF_STOCK": "OUT_OF_STOCK",
     "BACKORDER": "OUT_OF_STOCK",
-    "UNKNOWN": "OUT_OF_STOCK",
+    "UNKNOWN": "IN_STOCK",
 }
 
 # claimed_reference.kind: DB has WAS | MSRP | LIST | COMPARE_AT; site's
@@ -164,6 +167,7 @@ def build_deal(row: dict) -> dict:
         "retailer_slug": row["retailer_slug"],
         "retailer_name": row["retailer_name"],
         "retailer_url": row["retailer_url"],
+        "image_url": row.get("image_url"),
         "condition": condition,
         "seller_name": row["seller_name"],
         "seller_type": _SELLER_TYPE_MAP.get(row["seller_type"], "MARKETPLACE"),
@@ -173,7 +177,7 @@ def build_deal(row: dict) -> dict:
         "reference": reference,
         "claimed_reference": claimed_reference,
         "discount_pct": round(float(row["discount_pct"]), 2),
-        "availability": _AVAILABILITY_MAP.get(row.get("availability"), "OUT_OF_STOCK"),
+        "availability": _AVAILABILITY_MAP.get(row.get("availability"), "IN_STOCK"),
         "stock_qty": int(row["stock_qty"]) if row.get("stock_qty") is not None else None,
         "first_confirmed_at": _iso_z(first_confirmed_at),
         "last_confirmed_at": _iso_z(last_confirmed_at),
@@ -220,7 +224,7 @@ def build_retailer_meta(row: dict, *, now: datetime) -> dict:
         "slug": row["slug"],
         "name": row["name"],
         "health": health,
-        "last_successful_fetch_at": _iso_z(row.get("last_successful_fetch_at")) or _iso_z(now),
+        "last_successful_fetch_at": _iso_z(row.get("last_successful_fetch_at")),
         "last_discovery_sweep_at": _iso_z(row.get("last_discovery_sweep_at")) or _iso_z(now),
         "stale": stale,
     }
@@ -280,12 +284,13 @@ def build_variant_offer(row: dict) -> dict:
         "retailer_slug": row["retailer_slug"],
         "retailer_name": row["retailer_name"],
         "url": row["url"],
+        "image_url": row.get("image_url"),
         "condition": row["condition"],
         "seller_name": row["seller_name"],
         "seller_type": _SELLER_TYPE_MAP.get(row["seller_type"], "MARKETPLACE"),
         "price_cents": int(row["price_cents"]) if row.get("price_cents") is not None else 0,
         "shipping_cents": int(row["shipping_cents"]) if row.get("shipping_cents") is not None else None,
-        "availability": _AVAILABILITY_MAP.get(row.get("availability"), "OUT_OF_STOCK"),
+        "availability": _AVAILABILITY_MAP.get(row.get("availability"), "IN_STOCK"),
         "on_clearance": bool(row.get("on_clearance")),
         "observed_at": _iso_z(row.get("observed_at")) or _iso_z(datetime.now(timezone.utc)),
     }

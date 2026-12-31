@@ -21,19 +21,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-# Case-insensitive block/challenge-page signatures, from architecture doc
-# section 6.2 (observation quality guards). Kept here for the adapter's own
-# BLOCKED classification -- see academy.py/jandh.py docstrings for why the
-# body-size floor from that same table is NOT applied at this layer.
-BLOCK_SIGNATURES: tuple[bytes, ...] = (
-    b"edgesuite",
-    b"access denied",
-    b"site unavailable",
-    b"cf-chl",
-    b"captcha",
-    b"press & hold",
-    b"_abck",
-)
+from fpt.fetch.blocks import find_block_signature
 
 _LDJSON_RE = re.compile(
     rb'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
@@ -57,12 +45,9 @@ _PACK_COUNT_RE = re.compile(r"(\d+)\s*[-\s]?(?:pack|pk|ct|count)\b", re.IGNORECA
 
 
 def is_blocked(body: bytes) -> str | None:
-    """Return the matched block signature, or None if body looks clean."""
-    lowered = body.lower()
-    for sig in BLOCK_SIGNATURES:
-        if sig in lowered:
-            return sig.decode("ascii")
-    return None
+    """Return the matched block signature, or None if body looks clean.
+    Same rule as the fetch layer's check, so the two cannot disagree."""
+    return find_block_signature(body)
 
 
 def extract_jsonld_objects(body: bytes) -> list[Any]:
@@ -201,6 +186,10 @@ FALLBACK_ALLOWED_HOSTS: dict[str, frozenset[str]] = {
     "jackall": frozenset({"fishshop.shimano.com"}),
     "sportsmans_warehouse": frozenset({"www.sportsmans.com"}),
     "sportsmans_guide": frozenset({"www.sportsmansguide.com"}),
+    "fishermenssource": frozenset({"fishermenssource.com"}),
+    "thornebros": frozenset({"www.thornebros.com"}),
+    "mossycreek": frozenset({"mossycreekflyfishing.com"}),
+    "paddleva": frozenset({"paddleva.com"}),
 }
 
 

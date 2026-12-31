@@ -31,44 +31,29 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Sequence
 
 import psycopg
 
 from fpt.core.models import DiscoveredItem, PageType
+from fpt.scheduler.enroll_bulk import enroll_in_bulk
+from fpt.scheduler.enroll_types import (
+    DISCOVERY_TTL_DAYS,
+    FAST_TRACK_MIN_IMPLIED_DISCOUNT_PCT,
+    FAST_TRACK_PRIORITY,
+    NORMAL_ENROLL_PRIORITY,
+    EnrollOutcome,
+    implied_discount_pct,
+)
 
 logger = logging.getLogger(__name__)
-
-# Architecture doc 5.1: "upsert tracked_urls (source DISCOVERY_CLEARANCE, TTL 120d)".
-DISCOVERY_TTL_DAYS = 120
-FAST_TRACK_MIN_IMPLIED_DISCOUNT_PCT = 45.0
-FAST_TRACK_PRIORITY = 15
-NORMAL_ENROLL_PRIORITY = 40
 
 _SOURCE_BY_PAGE_TYPE = {
     PageType.CLEARANCE_LISTING: "DISCOVERY_CLEARANCE",
     PageType.USED_LISTING: "DISCOVERY_USED",
     PageType.CATALOG_LISTING: "DISCOVERY_CATALOG",
 }
-
-
-def _implied_discount_pct(price_cents: int | None, claimed_reference_cents: int | None) -> float | None:
-    if price_cents is None or claimed_reference_cents is None or claimed_reference_cents <= 0:
-        return None
-    return round((1 - (price_cents / claimed_reference_cents)) * 100, 2)
-
-
-@dataclass
-class EnrollOutcome:
-    discovery_hit_ids: list[int] = field(default_factory=list)
-    tasks_enqueued: int = 0
-    items_capped: int = 0
-    items_unsafe: int = 0
-    unsafe_reasons: list[str] = field(default_factory=list)
-    items_skipped: int = 0
-    skip_reasons: list[str] = field(default_factory=list)
 
 
 def get_or_create_discovery_page(
@@ -208,22 +193,52 @@ def enroll_discovery_page(
     would be pure duplicate work: the observation it would produce already
     exists.
 
-    Each item is processed in its own SAVEPOINT (robustness review M4):
-    one item whose data trips a constraint the query above didn't already
-    guard against (a malformed value, an unexpected DB error) is skipped
-    and logged rather than rolling back every other item already
-    processed in this same discovery sweep.
+    The sweep is written in a fixed number of statements. If any of them
+    fails, it is redone one item at a time, each in its own SAVEPOINT
+    (robustness review M4): the item whose data trips a constraint (a
+    malformed value, an unexpected DB error) is skipped and logged rather
+    than rolling back every other item in this same discovery sweep.
     """
     skip_enroll_urls = skip_enroll_urls or frozenset()
+    source = _SOURCE_BY_PAGE_TYPE.get(page_type, "DISCOVERY_CLEARANCE")
+    sweep = dict(
+        retailer_id=retailer_id, discovery_page_id=discovery_page_id, source=source,
+        category_hint=category_hint, crawl_task_id=crawl_task_id, discovered=discovered,
+        seen_at=seen_at, tracked_url_cap=tracked_url_cap, allowed_hosts=allowed_hosts,
+        resolver=resolver, skip_enroll_urls=skip_enroll_urls,
+    )
+    cur.execute("SAVEPOINT before_bulk_enroll")
+    try:
+        outcome = enroll_in_bulk(cur, **sweep)
+        cur.execute("RELEASE SAVEPOINT before_bulk_enroll")
+    except Exception as exc:  # noqa: BLE001 - the per-item pass finds the bad row
+        cur.execute("ROLLBACK TO SAVEPOINT before_bulk_enroll")
+        logger.warning(
+            "enroller.bulk_failed retailer_id=%s error=%s; retrying item by item",
+            retailer_id, type(exc).__name__,
+        )
+        outcome = _enroll_one_by_one(cur, **sweep)
+
+    logger.info(
+        "enroller.sweep_complete retailer_id=%s hits=%d tasks_enqueued=%d capped=%d unsafe=%d skipped=%d",
+        retailer_id, len(outcome.discovery_hit_ids), outcome.tasks_enqueued, outcome.items_capped,
+        outcome.items_unsafe, outcome.items_skipped,
+    )
+    return outcome
+
+
+def _enroll_one_by_one(
+    cur, *, retailer_id, discovery_page_id, source, category_hint, crawl_task_id, discovered,
+    seen_at, tracked_url_cap, allowed_hosts, resolver, skip_enroll_urls,
+) -> EnrollOutcome:
     from fpt.fetch.url_safety import check_url_safety
 
-    source = _SOURCE_BY_PAGE_TYPE.get(page_type, "DISCOVERY_CLEARANCE")
     outcome = EnrollOutcome()
 
     for item in discovered:
         cur.execute("SAVEPOINT before_discovery_item")
         try:
-            implied_pct = _implied_discount_pct(item.price_cents, item.claimed_reference_cents)
+            implied_pct = implied_discount_pct(item.price_cents, item.claimed_reference_cents)
             cur.execute(
                 """
                 INSERT INTO discovery_hits (
@@ -289,12 +304,6 @@ def enroll_discovery_page(
                 "enroller.item_skipped retailer_id=%s url=%s error=%s",
                 retailer_id, item.product_url, type(exc).__name__,
             )
-
-    logger.info(
-        "enroller.sweep_complete retailer_id=%s hits=%d tasks_enqueued=%d capped=%d unsafe=%d skipped=%d",
-        retailer_id, len(outcome.discovery_hit_ids), outcome.tasks_enqueued, outcome.items_capped,
-        outcome.items_unsafe, outcome.items_skipped,
-    )
     return outcome
 
 

@@ -1,0 +1,88 @@
+{
+ "products": [
+  {
+   "id": 4001,
+   "title": "St. Croix Triumph Spinning Rod",
+   "handle": "st-croix-triumph-spinning-rod",
+   "vendor": "St.",
+   "product_type": "Rods",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/4001.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 40010,
+     "sku": "SYN4001",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "50.00",
+     "compare_at_price": "140.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 4002,
+   "title": "Shimano Sienna Spinning Reel",
+   "handle": "shimano-sienna-spinning-reel",
+   "vendor": "Shimano",
+   "product_type": "Reels",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/4002.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 40020,
+     "sku": "SYN4002",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "42.00",
+     "compare_at_price": "70.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 4003,
+   "title": "Werner Skagit Kayak Paddle",
+   "handle": "werner-skagit-kayak-paddle",
+   "vendor": "Werner",
+   "product_type": "Paddles",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/4003.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 40030,
+     "sku": "SYN4003",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "129.00",
+     "compare_at_price": null,
+     "available": true
+    }
+   ]
+  }
+ ]
+}

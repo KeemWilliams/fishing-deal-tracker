@@ -46,11 +46,14 @@ def _register_builtin_adapters() -> None:
     from fpt.adapters.cabelas import CabelasAdapter
     from fpt.adapters.dicks import DicksAdapter
     from fpt.adapters.discounttackle import DiscountTackleAdapter
+    from fpt.adapters.fishermenssource import FishermensSourceAdapter
     from fpt.adapters.fishingonline import FishingOnlineAdapter
     from fpt.adapters.fishusa import FishUSAAdapter
     from fpt.adapters.gloomis import GLoomisAdapter
     from fpt.adapters.jackall import JackallAdapter
     from fpt.adapters.jandh import JandhAdapter
+    from fpt.adapters.mossycreek import MossyCreekAdapter
+    from fpt.adapters.paddleva import PaddleVAAdapter
     from fpt.adapters.penn import PennAdapter
     from fpt.adapters.pflueger import PfluegerAdapter
     from fpt.adapters.powerpro import PowerProAdapter
@@ -60,6 +63,7 @@ def _register_builtin_adapters() -> None:
     from fpt.adapters.sportsmans_warehouse import SportsmansWarehouseAdapter
     from fpt.adapters.tackle_warehouse import TackleWarehouseAdapter
     from fpt.adapters.tackledirect import TackleDirectAdapter
+    from fpt.adapters.thornebros import ThorneBrosAdapter
     from fpt.adapters.uglystik import UglyStikAdapter
 
     register(TackleWarehouseAdapter())
@@ -120,6 +124,11 @@ def _register_builtin_adapters() -> None:
     # 2026-09-13.md and each adapter's module docstring.
     register(SportsmansWarehouseAdapter())
     register(SportsmansGuideAdapter())
+    # Shopify clearance collections added 2026-12-31 (migration 023).
+    register(FishermensSourceAdapter())
+    register(ThorneBrosAdapter())
+    register(MossyCreekAdapter())
+    register(PaddleVAAdapter())
 
 
 _register_builtin_adapters()

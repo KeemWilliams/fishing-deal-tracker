@@ -36,7 +36,8 @@ import yaml
 
 from fpt.core.models import CONDITION_GROUP
 from fpt.deals.confirm import ConfirmContext, ConfirmResult
-from fpt.deals.detect import DealCandidate
+from fpt.deals.detect import DealCandidate, load_deal_rules, lowest_discount_pct, min_saving_cents
+from fpt.deals.expiry_config import load_expiry_config
 from fpt.deals.references import (
     CrossRetailerCandidate,
     NonClearanceDay,
@@ -51,9 +52,10 @@ from fpt.deals.references import (
 _OWN_HISTORY_WINDOW_DAYS = 90
 _CROSS_RETAILER_MAX_AGE_DAYS = 7
 _DEAL_RULES_CONFIG = Path(__file__).resolve().parents[2] / "config" / "deal_rules.yaml"
-_DEFAULT_STALE_HOURS = 24
 _DEFAULT_MAX_PRICE_INCREASE_PCT = 2.0
-_DEFAULT_MIN_DISCOUNT_PCT = 50.0
+# Not yet published. HELD_REVIEW is no longer written; old rows follow the same
+# rule as CONFIRMING on their next sighting.
+PENDING_STATUSES = ("CANDIDATE", "CONFIRMING", "HELD_REVIEW")
 
 
 def _load_deal_rules(config_path: Path | None = None) -> dict:
@@ -68,9 +70,6 @@ def _load_deal_rules(config_path: Path | None = None) -> dict:
     return data.get("deal_rules") or {}
 
 
-def _load_stale_hours(config_path: Path | None = None) -> int:
-    rules = _load_deal_rules(config_path)
-    return int((rules.get("expiry") or {}).get("stale_hours", _DEFAULT_STALE_HOURS))
 _CURRENT_NEW_MAX_AGE_HOURS = 48
 
 
@@ -110,19 +109,35 @@ def get_offer_context(cur, offer_id: int) -> dict | None:
     }
 
 
+# Stores read only from a clearance grid: every price seen there is a sale
+# price, including rows stored before the grid was typed as clearance. They
+# have no "regular price" history of their own.
+CLEARANCE_ONLY_RETAILERS = ["sportsmans_guide", "sportsmans_warehouse"]
+
+# Filters a price_observations query; takes CLEARANCE_ONLY_RETAILERS.
+NOT_CLEARANCE_ONLY_STORE_SQL = """
+    NOT EXISTS (
+        SELECT 1 FROM offers co
+        JOIN listings cl ON cl.id = co.listing_id
+        JOIN retailers cr ON cr.id = cl.retailer_id
+        WHERE co.id = price_observations.offer_id AND cr.slug = ANY(%s))
+"""
+
+
 def resolve_own_history(cur, offer_id: int) -> OwnHistoryResult | None:
     """R1: median of daily OK, non-clearance prices for this offer over the
     trailing 90 days -- one price per calendar day (last OK observation of
     the day), matching offer_daily_price's grain without querying it."""
     cur.execute(
-        """
+        f"""
         SELECT DISTINCT ON (observed_date_et) observed_date_et, price_cents
         FROM price_observations
         WHERE offer_id = %s AND quality = 'OK' AND NOT on_clearance
           AND observed_date_et >= (CURRENT_DATE - %s::int)
+          AND {NOT_CLEARANCE_ONLY_STORE_SQL}
         ORDER BY observed_date_et, observed_at DESC
         """,
-        (offer_id, _OWN_HISTORY_WINDOW_DAYS),
+        (offer_id, _OWN_HISTORY_WINDOW_DAYS, CLEARANCE_ONLY_RETAILERS),
     )
     days = [NonClearanceDay(day=row[0], price_cents=row[1]) for row in cur.fetchall()]
     return resolve_own_history_median(days)
@@ -334,12 +349,23 @@ class OpenDeal:
     detected_via: str
     price_cents: int
     status: str
+    discount_pct: float | None = None
+
+
+def has_open_deal(cur, *, offer_id: int) -> bool:
+    cur.execute(
+        "SELECT 1 FROM deals WHERE offer_id = %s "
+        "AND status IN ('CANDIDATE', 'CONFIRMING', 'ACTIVE', 'HELD_REVIEW') LIMIT 1",
+        (offer_id,),
+    )
+    return cur.fetchone() is not None
 
 
 def find_open_deal(cur, *, offer_id: int, rule: str) -> OpenDeal | None:
     cur.execute(
         """
-        SELECT id, rule, lane, detected_observation_id, detected_at, detected_via, price_cents, status
+        SELECT id, rule, lane, detected_observation_id, detected_at, detected_via, price_cents, status,
+               discount_pct
         FROM deals
         WHERE offer_id = %s AND rule = %s
           AND status IN ('CANDIDATE', 'CONFIRMING', 'ACTIVE', 'HELD_REVIEW')
@@ -353,6 +379,7 @@ def find_open_deal(cur, *, offer_id: int, rule: str) -> OpenDeal | None:
     return OpenDeal(
         id=row[0], rule=row[1], lane=row[2], detected_observation_id=row[3],
         detected_at=row[4], detected_via=row[5], price_cents=row[6], status=row[7],
+        discount_pct=float(row[8]),
     )
 
 
@@ -434,6 +461,7 @@ def build_confirm_context(
     confirming_unit_count: int | None,
     category_floor_cents: int | None,
     confirming_claimed_reference_cents: int | None = None,
+    book=None,
 ) -> ConfirmContext:
     """Recomputes the reference fresh (C8's "freshly resolved reference")
     from the confirming observation's own values, and recomputes the
@@ -453,10 +481,11 @@ def build_confirm_context(
     of a deal, so those four are properties of the persistent offer entity,
     not a per-fetch snapshot -- both the detecting and confirming fetch are
     checking identity against the SAME offer row by construction."""
-    ctx = get_offer_context(cur, offer_id) or {}
+    book = book or _book(cur)
+    ctx = book.offer_context(offer_id) or {}
     offer_condition_group = ctx.get("condition_group") or CONDITION_GROUP.get(confirming_condition, "USED")
 
-    detected = get_observation_identity(cur, open_deal.detected_observation_id)
+    detected = book.observation_identity(open_deal.detected_observation_id)
     detected_variant_key_observed = detected["variant_key_observed"] if detected else None
     detected_unit_count = detected["unit_count"] if detected else None
     listing_variant_key_observed = ctx.get("variant_key_observed")
@@ -471,9 +500,7 @@ def build_confirm_context(
     recomputed_reference_condition_group: str | None = None
 
     if open_deal.lane == "USED":
-        current_new = resolve_current_new_reference_with_identity(
-            cur, variant_id=ctx.get("variant_id"), exclude_offer_id=offer_id
-        )
+        current_new = book.current_new_with_identity(ctx.get("variant_id"), offer_id)
         reference_cents = current_new.cents if current_new else None
         if current_new is not None:
             # C8: the reference offer's OWN variant key/unit count, per H3 --
@@ -482,7 +509,7 @@ def build_confirm_context(
             recomputed_reference_unit_count = current_new.unit_count
             recomputed_reference_condition_group = "NEW"
     else:
-        verified = resolve_verified_reference_for_offer(cur, offer_id)
+        verified = book.verified_reference(offer_id)
         reference_cents = verified.cents if verified else None
         if verified is not None:
             if verified.kind == "CROSS_RETAILER_NEW":
@@ -519,7 +546,13 @@ def build_confirm_context(
     else:
         recomputed_discount_pct = 0.0
 
+    rules = book.rules()
     return ConfirmContext(
+        second_sighting_min_hours=(rules.get("confirm") or {}).get("second_sighting_min_hours", 6),
+        min_discount_pct=lowest_discount_pct(rules),
+        min_saving_cents=min_saving_cents(rules, ctx.get("category") or "other"),
+        publish_on_first_sight_upper_pct=rules.get("publish_on_first_sight_upper_pct", 85.0),
+        implausible_discount_pct=rules.get("implausible_discount_pct", 95.0),
         detected_at=open_deal.detected_at,
         confirming_observed_at=confirming_observed_at,
         detected_via=open_deal.detected_via,
@@ -558,56 +591,74 @@ def build_confirm_context(
 def apply_confirm_result(
     cur, *, deal_id: int, confirming_observation_id: int, result: ConfirmResult, ctx: ConfirmContext | None = None
 ) -> None:
-    """Sets status AND confirming_observation_id together in one statement
-    for ACTIVE/HELD_REVIEW, per migration 014's
-    `deals_confirmed_status_requires_observation` CHECK -- REJECTED is the
-    one status that constraint deliberately allows without a confirming
-    observation (confirm_deadline_missed / retailer_blocked can reject
-    before any CONFIRM fetch ever happens), so this function still records
-    the confirming_observation_id when it exists (it always does when this
-    function is reached from `record_and_confirm`) to preserve the audit
-    trail even on rejection.
-
-    L1: when the verdict is ACTIVE/HELD_REVIEW and `ctx` (the same
-    `ConfirmContext` `confirm_candidate` was evaluated against) is
-    supplied, also writes the deal's live fields -- `price_cents`,
-    `discount_pct`, `reference_cents` -- to the CONFIRM-time recomputed
-    values rather than leaving them at the stale CANDIDATE-time snapshot.
-    `ctx` is optional only so existing callers that pre-date this fix keep
-    working during a rolling deploy; every call from this module's own
-    pipeline wiring always passes it."""
-    if result.status in ("ACTIVE", "HELD_REVIEW"):
-        if ctx is not None:
-            cur.execute(
-                """
-                UPDATE deals
-                SET status = %s, confirming_observation_id = %s, last_confirmed_observation_id = %s,
-                    hold_reason = %s, price_cents = %s, discount_pct = %s,
-                    reference_cents = COALESCE(%s, reference_cents),
-                    confirmed_at = CASE WHEN %s = 'ACTIVE' THEN now() ELSE confirmed_at END
-                WHERE id = %s
-                """,
-                (
-                    result.status, confirming_observation_id, confirming_observation_id, result.hold_reason,
-                    ctx.confirming_price_cents, ctx.recomputed_discount_pct, ctx.reference_cents,
-                    result.status, deal_id,
-                ),
-            )
-        else:
-            cur.execute(
-                """
-                UPDATE deals
-                SET status = %s, confirming_observation_id = %s, last_confirmed_observation_id = %s,
-                    hold_reason = %s, confirmed_at = CASE WHEN %s = 'ACTIVE' THEN now() ELSE confirmed_at END
-                WHERE id = %s
-                """,
-                (result.status, confirming_observation_id, confirming_observation_id, result.hold_reason, result.status, deal_id),
-            )
+    """ACTIVE sets status and confirming_observation_id in one statement
+    (migration 014's `deals_confirmed_status_requires_observation`) and, when
+    `ctx` is given, the price, discount and reference that were checked. WAIT
+    leaves the deal unpublished. A settled deal needs no further CONFIRM fetch,
+    so its queued task is closed."""
+    if result.status == "WAIT":
+        cur.execute("UPDATE deals SET status = 'CONFIRMING' WHERE id = %s", (deal_id,))
+        return
+    if result.status == "ACTIVE":
+        cur.execute(
+            """
+            UPDATE deals
+            SET status = 'ACTIVE', confirming_observation_id = %s, last_confirmed_observation_id = %s,
+                hold_reason = NULL, price_cents = COALESCE(%s, price_cents),
+                discount_pct = COALESCE(%s, discount_pct),
+                reference_cents = COALESCE(%s, reference_cents), confirmed_at = now()
+            WHERE id = %s
+            """,
+            (
+                confirming_observation_id, confirming_observation_id,
+                ctx.confirming_price_cents if ctx else None,
+                ctx.recomputed_discount_pct if ctx else None,
+                ctx.reference_cents if ctx else None, deal_id,
+            ),
+        )
     else:
         cur.execute(
             "UPDATE deals SET status = 'REJECTED', confirming_observation_id = %s, reject_reason = %s WHERE id = %s",
             (confirming_observation_id, result.reject_reason, deal_id),
         )
+    _close_confirm_task(cur, deal_id)
+
+
+def _close_confirm_task(cur, deal_id: int) -> None:
+    cur.execute(
+        "UPDATE crawl_tasks SET status = 'EXPIRED', finished_at = now() "
+        "WHERE deal_id = %s AND kind = 'CONFIRM' AND status = 'QUEUED'",
+        (deal_id,),
+    )
+
+
+def reject_pending_deal(cur, *, deal_id: int, reason: str) -> None:
+    cur.execute(
+        "UPDATE deals SET status = 'REJECTED', reject_reason = %s "
+        "WHERE id = %s AND status = ANY(%s)",
+        (reason, deal_id, list(PENDING_STATUSES)),
+    )
+    _close_confirm_task(cur, deal_id)
+
+
+def close_open_deals(cur, *, offer_id: int, reason: str) -> list[tuple[int, str]]:
+    """For an offer that can no longer back a deal: ACTIVE becomes EXPIRED,
+    unpublished becomes REJECTED. Returns (deal_id, new status)."""
+    cur.execute(
+        "UPDATE deals SET status = 'EXPIRED', expired_at = now(), expire_reason = %s "
+        "WHERE offer_id = %s AND status = 'ACTIVE' RETURNING id",
+        (reason, offer_id),
+    )
+    closed = [(row[0], "EXPIRED") for row in cur.fetchall()]
+    cur.execute(
+        "UPDATE deals SET status = 'REJECTED', reject_reason = %s "
+        "WHERE offer_id = %s AND status = ANY(%s) RETURNING id",
+        (reason, offer_id, list(PENDING_STATUSES)),
+    )
+    for (deal_id,) in cur.fetchall():
+        _close_confirm_task(cur, deal_id)
+        closed.append((deal_id, "REJECTED"))
+    return closed
 
 
 def enqueue_confirm_task(
@@ -618,23 +669,18 @@ def enqueue_confirm_task(
     url: str,
     category_hint: str,
     detected_at: datetime,
-    min_delay_minutes: int = 10,
-    deadline_hours: int = 3,
 ) -> bool:
-    """Architecture doc 5.1/6.4 C1: a CANDIDATE deal's confirmation is a
-    SEPARATE fetch at least `min_delay_minutes` after detection, enqueued
-    here rather than performed inline -- this is the one thing this store
-    layer deliberately never fakes. The queue drainer
-    (fpt/scheduler/queue.py) only leases this task once `not_before` has
-    passed, so confirmation always lands on a later tick in practice (a
-    15-minute tick cadence vs. a 10-minute minimum gap).
+    """A second look at a deal too deep to publish on first sight, for offers no
+    listing sweep re-reads. Due after `second_sighting_min_hours`, so a later
+    run picks it up, and open until `confirm_stale_hours`.
 
     Deduped on `deal_id` (one open CONFIRM task per deal, via
     `crawl_tasks_dedupe_open`); returns False if one is already queued.
     """
+    confirm_cfg = load_deal_rules().get("confirm") or {}
     dedupe_key = f"CONFIRM:{deal_id}"
-    not_before = detected_at + timedelta(minutes=min_delay_minutes)
-    deadline = detected_at + timedelta(hours=deadline_hours)
+    not_before = detected_at + timedelta(hours=confirm_cfg.get("second_sighting_min_hours", 6))
+    deadline = detected_at + timedelta(hours=load_expiry_config().confirm_stale_hours)
     cur.execute("SAVEPOINT before_confirm_task")
     try:
         cur.execute(
@@ -687,6 +733,7 @@ def refresh_or_expire_active_deal(
     min_discount_pct: float | None = None,
     max_price_increase_pct: float | None = None,
     confirming_claimed_reference_cents: int | None = None,
+    book=None,
 ) -> DealRecheckResult:
     """H2 + L1: called for every fresh OK observation of an offer whose
     open deal is already ACTIVE. Recomputes the discount against the
@@ -733,26 +780,26 @@ def refresh_or_expire_active_deal(
     the equivalent, already-correct fallback in `build_confirm_context`
     below -- so a CLAIMED-lane deal's reference is only ever actually
     "lost" when the retailer stops claiming one, not on every recheck."""
-    thresholds = _load_deal_rules()
+    book = book or _book(cur)
+    thresholds = book.rules()
     confirm_cfg = thresholds.get("confirm") or {}
-    min_discount = min_discount_pct if min_discount_pct is not None else thresholds.get("min_discount_pct", _DEFAULT_MIN_DISCOUNT_PCT)
+    min_discount = min_discount_pct if min_discount_pct is not None else lowest_discount_pct(thresholds)
     max_increase = (
         max_price_increase_pct
         if max_price_increase_pct is not None
         else confirm_cfg.get("max_price_increase_pct", _DEFAULT_MAX_PRICE_INCREASE_PCT)
     )
 
-    if availability not in ("IN_STOCK", "STORE_ONLY"):
-        _expire_active_deal(cur, deal_id=open_deal.id, expire_reason="sold_out")
+    # UNKNOWN is not evidence of a sell-out, so it goes on to the price checks.
+    if availability in ("OUT_OF_STOCK", "BACKORDER"):
+        book.expire(deal_id=open_deal.id, reason="sold_out")
         return DealRecheckResult(action="expired", expire_reason="sold_out")
 
     if open_deal.lane == "USED":
-        ctx = get_offer_context(cur, offer_id)
-        reference_cents = resolve_current_new_for_variant(
-            cur, variant_id=ctx["variant_id"] if ctx else None, exclude_offer_id=offer_id
-        )
+        ctx = book.offer_context(offer_id)
+        reference_cents = book.current_new(ctx["variant_id"] if ctx else None, offer_id)
     else:
-        verified = resolve_verified_reference_for_offer(cur, offer_id)
+        verified = book.verified_reference(offer_id)
         reference_cents = verified.cents if verified else None
         if reference_cents is None and open_deal.lane == "CLAIMED" and confirming_claimed_reference_cents:
             # See the bug-fix note above: a VERIFIED reference always wins
@@ -762,7 +809,7 @@ def refresh_or_expire_active_deal(
             reference_cents = confirming_claimed_reference_cents
 
     if reference_cents is None or reference_cents <= 0:
-        _expire_active_deal(cur, deal_id=open_deal.id, expire_reason="reference_lost")
+        book.expire(deal_id=open_deal.id, reason="reference_lost")
         return DealRecheckResult(action="expired", expire_reason="reference_lost")
 
     discount_pct = round((1 - (compare_price_cents / reference_cents)) * 100, 2)
@@ -771,33 +818,39 @@ def refresh_or_expire_active_deal(
     # confirmation time before treating a rise as a real recovery, so a
     # one-cent jitter around the ACTIVE price doesn't flap the deal.
     max_allowed_price = open_deal.price_cents * (1 + max_increase / 100.0)
+    category = (book.offer_context(offer_id) or {}).get("category") or "other"
+    reason = None
+    first_sight_upper = thresholds.get("publish_on_first_sight_upper_pct", 85.0)
     if compare_price_cents > max_allowed_price or discount_pct < min_discount:
-        _expire_active_deal(cur, deal_id=open_deal.id, expire_reason="price_recovered")
-        return DealRecheckResult(action="expired", expire_reason="price_recovered")
+        reason = "price_recovered"
+    elif reference_cents - compare_price_cents < min_saving_cents(thresholds, category):
+        reason = "below_min_saving"
+    elif discount_pct > thresholds.get("implausible_discount_pct", 95.0):
+        reason = "implausible_discount"
+    elif discount_pct > first_sight_upper and (open_deal.discount_pct or 0) <= first_sight_upper:
+        # The price fell into the band that needs a second sighting.
+        reason = "needs_second_sighting"
+    if reason:
+        book.expire(deal_id=open_deal.id, reason=reason)
+        return DealRecheckResult(action="expired", expire_reason=reason)
 
-    cur.execute(
-        """
-        UPDATE deals
-        SET price_cents = %s, landed_price_cents = %s, discount_pct = %s,
-            reference_cents = %s, last_confirmed_observation_id = %s
-        WHERE id = %s
-        """,
-        (compare_price_cents, landed_price_cents, discount_pct, reference_cents, observation_id, open_deal.id),
+    book.refresh(
+        deal_id=open_deal.id, price_cents=compare_price_cents, landed_price_cents=landed_price_cents,
+        discount_pct=discount_pct, reference_cents=reference_cents, observation_id=observation_id,
     )
     return DealRecheckResult(action="refreshed")
 
 
-def _expire_active_deal(cur, *, deal_id: int, expire_reason: str) -> None:
-    cur.execute(
-        "UPDATE deals SET status = 'EXPIRED', expired_at = now(), expire_reason = %s WHERE id = %s",
-        (expire_reason, deal_id),
-    )
+def _book(cur):
+    from fpt.store.deal_book import SqlDealBook  # deal_book imports this module
+
+    return SqlDealBook(cur)
 
 
 def expire_stale_deals(conn, now: datetime, *, stale_hours: int | None = None) -> int:
     """H2 periodic sweep: expires every ACTIVE deal whose offer has had no
     fresh OK observation within `stale_hours` (config/deal_rules.yaml
-    `deal_rules.expiry.stale_hours`, default 24) -- the `not_observed`
+    `deal_rules.expiry.stale_hours`) -- the `not_observed`
     trigger from architecture 6.3, which by definition cannot be caught by
     `refresh_or_expire_active_deal` (there is no new observation to react
     to). Intended to be called once per tick by the scheduler
@@ -810,7 +863,7 @@ def expire_stale_deals(conn, now: datetime, *, stale_hours: int | None = None) -
     Every ACTIVE deal already has `confirming_observation_id` set (the
     `deals_confirmed_status_requires_observation` CHECK, migration 014,
     covers EXPIRED too), so this UPDATE never needs to touch that column."""
-    hours = stale_hours if stale_hours is not None else _load_stale_hours()
+    hours = stale_hours if stale_hours is not None else load_expiry_config().stale_hours
     cur = conn.cursor()
     cur.execute(
         """
@@ -826,3 +879,28 @@ def expire_stale_deals(conn, now: datetime, *, stale_hours: int | None = None) -
         {"now": now, "hours": hours},
     )
     return cur.rowcount
+
+
+def reject_stale_unconfirmed_deals(conn, now: datetime) -> int:
+    """Rejects CANDIDATE/CONFIRMING deals nothing ever confirmed. REJECTED,
+    not EXPIRED: `deals_confirmed_status_requires_observation` (migration 014)
+    forbids EXPIRED without a confirming observation."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        UPDATE deals SET status = 'REJECTED', reject_reason = 'confirm_stale'
+        WHERE status IN ('CANDIDATE', 'CONFIRMING')
+          AND detected_at < %(now)s - (%(hours)s::text || ' hours')::interval
+        """,
+        {"now": now, "hours": load_expiry_config().confirm_stale_hours},
+    )
+    return cur.rowcount
+
+
+def sweep_deals(conn, now: datetime) -> dict[str, int]:
+    """Both age limits, committed together. Run after a crawl and before an export."""
+    with conn.transaction():
+        return {
+            "expired": expire_stale_deals(conn, now),
+            "confirm_stale": reject_stale_unconfirmed_deals(conn, now),
+        }

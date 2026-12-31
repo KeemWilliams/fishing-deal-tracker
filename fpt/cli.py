@@ -20,6 +20,8 @@ import json
 import logging
 import sys
 import time
+from contextlib import nullcontext
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
@@ -29,7 +31,8 @@ import yaml
 
 from fpt.adapters.registry import get_adapter, registered_slugs
 from fpt.core.models import PageType
-from fpt.db import DatabaseUnavailable, connect, table_exists
+from fpt.db import DatabaseUnavailable, connect, enable_incremental_commits, table_exists
+from fpt.deals.expiry_config import load_expiry_config
 from fpt.export.runner import run_export
 from fpt.export.storage import build_storage_from_env
 from fpt.fetch.blocks import detect_block_or_empty
@@ -37,18 +40,17 @@ from fpt.fetch.fixture_fetcher import ClockedFixtureFetcher, FixtureFetcher
 from fpt.fetch.http_fetcher import HttpFetcher
 from fpt.fetch.fetcher import EgressConfig
 from fpt.fetch.redact import redact
-from fpt.fetch.robots import IDENTIFIED_USER_AGENT, RobotsGate
+from fpt.fetch.identity import BOT_TOKEN, BotIdentityError, bot_user_agent
+from fpt.fetch.robots import RobotsGate
 from fpt.fetch.url_safety import UnsafeUrlError, check_url_safety, fetch_safely
-from fpt.pipeline.validate import (
-    ObservationContext,
-    ObservationInput,
-    validate_observation,
-)
-from fpt.scheduler import enroller, listing_ingest
+from fpt.private_lane.output import write_private_deals
+from fpt.private_lane.pipeline import fetch_private_deals, process_pending_captures
 from fpt.scheduler.limiter import BreakerPolicy, RetailerLimiter, RetailerPolicy, effective_min_delay_s
+from fpt.scheduler.page_ingest import persist_store_page
 from fpt.scheduler.queue import drain_retailer_queue
-from fpt.store.observations import get_or_create_crawl_task
-from fpt.store.pipeline import ingest_parsed_listing
+from fpt.scheduler.run_clock import RunClock
+from fpt.store.backfill_categories import backfill
+from fpt.store.deals import sweep_deals
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 
@@ -92,6 +94,19 @@ def _load_yaml(path: Path) -> dict:
 def _enabled_retailers() -> list[dict]:
     data = _load_yaml(CONFIG_DIR / "retailers.yaml")
     return [r for r in (data.get("retailers") or []) if r.get("enabled")]
+
+
+def _least_recently_swept_first(conn, retailers: list[dict]) -> list[dict]:
+    """A run can hit its deadline before the last store, so the store that has
+    waited longest goes first. Never-swept stores lead; ties keep config order."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT r.slug, max(p.last_swept_at) FROM retailers r "
+            "JOIN discovery_pages p ON p.retailer_id = r.id AND p.enabled GROUP BY r.slug"
+        )
+        swept = {slug: at for slug, at in cur.fetchall() if at is not None}
+    never = datetime.min.replace(tzinfo=timezone.utc)
+    return sorted(retailers, key=lambda r: swept.get(r["slug"], never))
 
 
 def _discovery_pages_from_db(conn, *, retailer_id: int, now: datetime) -> list[dict]:
@@ -213,6 +228,7 @@ def run_tick(
     max_confirm: int | None = None,
     deadline_seconds: float | None = None,
     wall_clock: Callable[[], float] | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> dict:
     """`max_confirm` (mission item 4, throughput): caps how many QUEUED
     ENROLL/CONFIRM/HOT/BASELINE crawl_tasks `drain_retailer_queue` will
@@ -228,13 +244,15 @@ def run_tick(
     without a code change for future tuning.
 
     `deadline_seconds` (belt-and-suspenders on top of `max_confirm`): a
-    hard wall-clock budget for the WHOLE tick, checked between retailers
-    -- so a tick still makes steady, bounded progress even if a future
+    hard wall-clock budget for the WHOLE tick, checked before every retailer,
+    store page and queued task -- so a tick still makes steady, bounded progress even if a future
     change re-enables more retailers or raises `max_confirm` without
     updating this default. `wall_clock` is injectable (defaults to
-    `time.monotonic`) purely for deterministic tests; it is never the
-    `now`/`clock` used for rate-limiting or confirm-gap math, which stays
-    on the simulated tick clock as before.
+    `time.monotonic`) purely for deterministic tests.
+
+    `clock` is the scheduling clock (due times, rate limiting). It defaults to
+    the real time; passing `now` instead freezes it there, advanced only by
+    the delays slept (offline fixture runs).
     """
     # Looked up on `time` at call time (not bound as a default parameter
     # value) so `monkeypatch.setattr(cli_module.time, "sleep", ...)` in
@@ -244,8 +262,15 @@ def run_tick(
     # object once and ignore any later monkeypatch of the module attribute.
     sleep_fn = sleep_fn or time.sleep
     wall_clock = wall_clock or time.monotonic
-    started_at = now or datetime.now(timezone.utc)
+    if clock is None:
+        clock = (lambda: now) if now is not None else (lambda: datetime.now(timezone.utc))
+    run_clock = RunClock(clock)
+    started_at = now or run_clock.now()
+    load_expiry_config()  # fail before any request if the age limits are unreadable
     injected_fetcher = fetcher is not None
+    # Read before any request: a crawl with no contact address stops here. An
+    # injected fixture or test fetcher sends nothing, so it needs none.
+    user_agent = BOT_TOKEN if injected_fetcher else bot_user_agent()
     egress = EgressConfig(mode="DIRECT")
     robots_gate = RobotsGate()
 
@@ -256,6 +281,12 @@ def run_tick(
     deadline_seconds = deadline_seconds if deadline_seconds is not None else 1500.0  # 25 minutes
     tick_deadline_at = wall_clock() + deadline_seconds
     retailers_skipped_deadline: list[str] = []
+    deadline_reached = False
+
+    def _out_of_time() -> bool:
+        nonlocal deadline_reached
+        deadline_reached = deadline_reached or wall_clock() >= tick_deadline_at
+        return deadline_reached
 
     summary: dict = {
         "started_at": started_at.isoformat(),
@@ -264,6 +295,7 @@ def run_tick(
     }
 
     task_id_counter = 1
+    swept: dict[str, int] | None = None
     all_observations: list[dict] = []
     deal_actions: list[dict] = []
     persisted_count = 0
@@ -271,16 +303,14 @@ def run_tick(
     def _process_retailers(conn) -> None:
         nonlocal task_id_counter, persisted_count
 
-        for retailer_cfg in _enabled_retailers():
+        retailers = _enabled_retailers()
+        if conn is not None:
+            retailers = _least_recently_swept_first(conn, retailers)
+        for retailer_cfg in retailers:
             slug = retailer_cfg["slug"]
-            if wall_clock() >= tick_deadline_at:
-                # Mission item 4: a whole-tick deadline, not just a
-                # per-retailer task cap -- once the budget is spent, every
-                # remaining retailer is skipped outright (never partially
-                # drained) so the tick exits promptly instead of running
-                # past the CI job's own timeout with unpredictable partial
-                # state. Skipped retailers are retried on the NEXT tick;
-                # nothing here marks their queued tasks as failed.
+            if _out_of_time():
+                # Remaining retailers are retried on the NEXT tick; nothing
+                # here marks their queued tasks as failed.
                 retailers_skipped_deadline.append(slug)
                 logger.warning("cli.tick_deadline_exceeded skipping_retailer=%s", slug)
                 continue
@@ -288,6 +318,7 @@ def run_tick(
             base_url = retailer_cfg.get("base_url", "")
             allowed_hosts = retailer_cfg.get("allowed_hosts") or []
             retailer_summary: dict = {"slug": slug, "pages": []}
+            refused = False  # the store answered 429/403: ask it nothing more this run
 
             if not allowed_hosts:
                 # Security review M3: no allowlist configured means no URL
@@ -322,13 +353,12 @@ def run_tick(
             policy_cfg = dict(retailer_cfg.get("policy", {}))
             crawl_delay = robots_gate.crawl_delay(
                 retailer_slug=slug, base_url=base_url, fetcher=retailer_fetcher, egress=egress,
-                user_agent=IDENTIFIED_USER_AGENT, timeout_s=30.0, allowed_hosts=allowed_hosts, resolver=resolver,
+                user_agent=user_agent, timeout_s=30.0, allowed_hosts=allowed_hosts, resolver=resolver,
             )
             policy_cfg["min_delay_s"] = effective_min_delay_s(policy_cfg.get("min_delay_s", 10), crawl_delay)
             limiter = RetailerLimiter(_build_retailer_policy(policy_cfg))
-            clock = started_at
 
-            pages = _discovery_pages_for(slug, conn=conn, retailer_id=retailer_id, now=clock)
+            pages = _discovery_pages_for(slug, conn=conn, retailer_id=retailer_id, now=run_clock.now())
             if max_discovery_pages is not None:
                 pages = pages[:max_discovery_pages]
 
@@ -340,15 +370,22 @@ def run_tick(
                 url = page_cfg["url"]
                 pages_fetched = 0
                 page_max = max(1, int(page_cfg.get("max_pages", 1)))
+                complete = False  # did this sweep reach the end of the listing?
 
-                while url and pages_fetched < page_max:
+                while not refused and url and pages_fetched < page_max:
+                    if _out_of_time():
+                        page_result.setdefault("outcome", "SKIPPED_DEADLINE")
+                        break
                     pages_fetched += 1
 
-                    parsed_url = urlparse(url)
+                    task = _FakeTask(task_id_counter, url, page_type)
+                    task_id_counter += 1
+                    request = adapter.build_request(task)
+                    parsed_url = urlparse(request.url)  # robots.txt judges what is really asked
                     path = parsed_url.path + (f"?{parsed_url.query}" if parsed_url.query else "")
                     robots_check = robots_gate.admits(
                         retailer_slug=slug, base_url=base_url, path=path or "/", fetcher=retailer_fetcher,
-                        egress=egress, user_agent=IDENTIFIED_USER_AGENT, timeout_s=30.0,
+                        egress=egress, user_agent=user_agent, timeout_s=30.0,
                         allowed_hosts=allowed_hosts, resolver=resolver,
                     )
                     if not robots_check.allowed:
@@ -356,19 +393,15 @@ def run_tick(
                         page_result["robots_reason"] = robots_check.reason
                         break
 
-                    admitted, deny_reason = limiter.can_admit("DISCOVERY", now=clock)
+                    admitted, deny_reason = limiter.can_admit("DISCOVERY", now=run_clock.now())
                     if not admitted:
                         page_result["outcome"] = "SKIPPED_BUDGET"
                         page_result["budget_reason"] = deny_reason
                         break
 
-                    task = _FakeTask(task_id_counter, url, page_type)
-                    task_id_counter += 1
-                    request = adapter.build_request(task)
-
                     try:
                         response = fetch_safely(
-                            retailer_fetcher, request, egress, IDENTIFIED_USER_AGENT, timeout_s=30.0,
+                            retailer_fetcher, request, egress, user_agent, timeout_s=30.0,
                             allowed_hosts=allowed_hosts, resolver=resolver,
                         )
                     except UnsafeUrlError as exc:
@@ -378,7 +411,7 @@ def run_tick(
                         page_result["error"] = f"fetch_failed:{redact(str(exc))}"
                         break
 
-                    limiter.record_request(now=clock)
+                    limiter.record_request(now=run_clock.now())
 
                     sentinels = tuple(adapter.content_sentinels(page_type))
                     block_check = detect_block_or_empty(
@@ -388,13 +421,14 @@ def run_tick(
                         request_url=request.url,
                         sentinels=sentinels,
                     )
-                    limiter.record_outcome(blocked=block_check.outcome.value == "BLOCKED", now=clock)
+                    limiter.record_outcome(blocked=block_check.outcome.value == "BLOCKED", now=run_clock.now())
                     page_result["outcome"] = block_check.outcome.value
                     page_result["block_signature"] = block_check.block_signature
 
-                    delay = limiter.next_delay_s()
-                    sleep_fn(delay)
-                    clock = clock + timedelta(seconds=delay)
+                    run_clock.sleep(limiter.next_delay_s(), sleep_fn)
+
+                    if response.status in (403, 429):
+                        refused = True
 
                     # BLOCKED/EMPTY/etc: never parsed, never persisted -- no
                     # observation or deal is ever attempted from a non-OK fetch.
@@ -417,91 +451,6 @@ def run_tick(
                     page_result["listing_count"] = page_result.get("listing_count", 0) + len(parse_result.listings)
                     page_result["warnings"] = list(parse_result.warnings)
 
-                    # `parse_result.listings` is only ever populated for
-                    # PRODUCT (or API_BATCH) pages -- a CLEARANCE_LISTING/
-                    # USED_LISTING grid's rows come back as
-                    # `parse_result.discovered` instead (architecture doc
-                    # 3.1: a grid row is never an observation on its own).
-                    # Enroll every discovered row into discovery_hits/
-                    # tracked_urls and (for new or fast-track items) a
-                    # QUEUED ENROLL crawl_task -- fpt/scheduler/queue.py
-                    # drains those PRODUCT-page fetches after this pages
-                    # loop, in the SAME tick, which is what actually
-                    # produces listings/observations/deals from a real
-                    # discovery sweep.
-                    if conn is not None and retailer_id is not None and parse_result.discovered:
-                        enroll_cur = conn.cursor()
-                        discovery_page_id = enroller.get_or_create_discovery_page(
-                            enroll_cur, retailer_id=retailer_id, page_type=page_type, url=page_cfg["url"],
-                            category_hint=category, interval_minutes=page_cfg.get("interval_minutes", 1440),
-                            max_pages=page_cfg.get("max_pages", 1), seen_at=response.fetched_at,
-                            item_count=len(parse_result.discovered),
-                        )
-                        disc_crawl_task_id = get_or_create_crawl_task(
-                            enroll_cur, retailer_id=retailer_id, kind="DISCOVERY", page_type=page_type,
-                            url=url, dedupe_key=f"DISCOVERY:{slug}:{url}:{response.snapshot_ref}",
-                        )
-
-                        # Mission item 3: for "listing-complete" retailers
-                        # (grid already carries full price + reference),
-                        # detect/confirm directly off the grid rows FIRST --
-                        # see fpt/scheduler/listing_ingest.py's module
-                        # docstring for the full design. Its eligible URLs
-                        # are then excluded from the enroller's own ENROLL
-                        # enqueue below (mission item 4: no point fetching a
-                        # product page to re-derive a fact the grid already
-                        # gave us).
-                        listing_ingest_eligible_urls: frozenset[str] = frozenset()
-                        # Default ON: is_eligible_for_listing_ingest() is the real
-                        # per-item guard (only items carrying a firm price AND a real
-                        # claimed was-price are grid-confirmed; everything else falls
-                        # through to the normal enroll path), so enabling this broadly
-                        # is safe. Set listing_complete: false to force product-page
-                        # confirmation for a specific retailer.
-                        if retailer_cfg.get("listing_complete", True):
-                            listing_outcome = listing_ingest.ingest_discovered_items_as_observations(
-                                conn, retailer_id=retailer_id, retailer_slug=slug, category=category,
-                                page_type=page_type, discovered=parse_result.discovered, response=response,
-                                adapter_version=adapter.adapter_version, crawl_task_id=disc_crawl_task_id,
-                            )
-                            page_result["listing_ingest"] = {
-                                "eligible": listing_outcome.eligible_count,
-                                "ineligible": listing_outcome.ineligible_count,
-                            }
-                            listing_ingest_eligible_urls = frozenset(
-                                item.product_url for item in parse_result.discovered
-                                if listing_ingest.is_eligible_for_listing_ingest(item)
-                            )
-                            for lo in listing_outcome.outcomes:
-                                persisted_count += len(lo.observations)
-                                for action in lo.deal_actions:
-                                    if action.kind != "none":
-                                        deal_actions.append(
-                                            {
-                                                "retailer": slug,
-                                                "kind": action.kind,
-                                                "deal_id": action.deal_id,
-                                                "confirm_status": action.confirm_status,
-                                                "source": "listing_ingest",
-                                            }
-                                        )
-
-                        enroll_outcome = enroller.enroll_discovery_page(
-                            enroll_cur, retailer_id=retailer_id, discovery_page_id=discovery_page_id,
-                            page_type=page_type, category_hint=category, crawl_task_id=disc_crawl_task_id,
-                            discovered=parse_result.discovered, seen_at=response.fetched_at,
-                            tracked_url_cap=retailer_cfg.get("tracked_url_cap"),
-                            allowed_hosts=allowed_hosts, resolver=resolver,
-                            skip_enroll_urls=listing_ingest_eligible_urls,
-                        )
-                        page_result["enrolled"] = {
-                            "hits": len(enroll_outcome.discovery_hit_ids),
-                            "tasks_enqueued": enroll_outcome.tasks_enqueued,
-                            "items_capped": enroll_outcome.items_capped,
-                            "items_unsafe": enroll_outcome.items_unsafe,
-                            "items_skipped": enroll_outcome.items_skipped,
-                        }
-
                     next_url = parse_result.next_page_url
                     if next_url:
                         # Security review M3: pagination follows a URL the
@@ -513,71 +462,22 @@ def run_tick(
                             page_result.setdefault("warnings", []).append(f"next_page_url_unsafe:{next_safety.reason}")
                             next_url = None
 
-                    for listing in parse_result.listings:
-                        if conn is not None and retailer_id is not None:
-                            outcome = ingest_parsed_listing(
-                                conn,
-                                retailer_id=retailer_id,
-                                retailer_slug=slug,
-                                category=category,
-                                listing=listing,
-                                response=response,
-                                adapter_version=adapter.adapter_version,
-                            )
-                            persisted_count += len(outcome.observations)
-                            for offer, recorded in zip(listing.offers, outcome.observations):
-                                all_observations.append(
-                                    {
-                                        "retailer": slug,
-                                        "retailer_sku": listing.retailer_sku,
-                                        "price_cents": offer.price_cents,
-                                        "condition": offer.condition.value,
-                                        "quality": recorded.quality,
-                                        "reasons": recorded.reasons,
-                                        "was_duplicate": recorded.was_duplicate,
-                                    }
-                                )
-                            for action in outcome.deal_actions:
-                                if action.kind != "none":
-                                    deal_actions.append(
-                                        {
-                                            "retailer": slug,
-                                            "retailer_sku": listing.retailer_sku,
-                                            "kind": action.kind,
-                                            "deal_id": action.deal_id,
-                                            "confirm_status": action.confirm_status,
-                                        }
-                                    )
-                        else:
-                            # No live DB (or retailer not yet seeded): validate
-                            # only, matching the previous dry-run behavior.
-                            for offer in listing.offers:
-                                obs_input = ObservationInput(
-                                    price_cents=offer.price_cents,
-                                    currency="USD",
-                                    category=category,
-                                    claimed_reference_cents=offer.claimed_reference_cents,
-                                    on_clearance=offer.on_clearance,
-                                    unit_count=offer.unit_count,
-                                    variant_key_observed=None,
-                                    availability=offer.availability,
-                                    condition_wording_mapped=offer.condition is not None,
-                                    is_used_page_type=page_type == PageType.USED_LISTING,
-                                )
-                                result = validate_observation(obs_input, ObservationContext())
-                                all_observations.append(
-                                    {
-                                        "retailer": slug,
-                                        "retailer_sku": listing.retailer_sku,
-                                        "price_cents": offer.price_cents,
-                                        "condition": offer.condition.value,
-                                        "quality": result.quality,
-                                        "reasons": result.reasons,
-                                    }
-                                )
+                    # Committed per store page, so a killed run keeps it.
+                    with conn.transaction() if conn is not None else nullcontext():
+                        page_persisted = persist_store_page(
+                            conn, retailer_cfg=retailer_cfg, retailer_id=retailer_id, page_cfg=page_cfg,
+                            url=url, page_type=page_type, category=category, parse_result=parse_result,
+                            response=response, adapter=adapter, allowed_hosts=allowed_hosts,
+                            resolver=resolver, page_result=page_result, should_stop=_out_of_time,
+                        )
+                    persisted_count += page_persisted.persisted_count
+                    all_observations.extend(page_persisted.observations)
+                    deal_actions.extend(page_persisted.deal_actions)
 
+                    complete = not next_url and not page_result.get("stopped_early")
                     url = next_url
 
+                page_result["sweep"] = "complete" if complete else "partial"
                 retailer_summary["pages"].append(page_result)
 
             # Drain this retailer's QUEUED ENROLL/CONFIRM/HOT/BASELINE
@@ -587,12 +487,13 @@ def run_tick(
             # in the SAME tick where doing so respects the confirmation gap
             # (a CONFIRM task's `not_before` is never before this tick's
             # `now`, so it is only ever leased on a LATER tick).
-            if conn is not None and retailer_id is not None:
+            if not refused and conn is not None and retailer_id is not None:
                 drain_result = drain_retailer_queue(
                     conn, retailer_id=retailer_id, retailer_slug=slug, base_url=base_url, adapter=adapter,
                     fetcher=retailer_fetcher, egress=egress, limiter=limiter, robots_gate=robots_gate,
-                    allowed_hosts=allowed_hosts, user_agent=IDENTIFIED_USER_AGENT, timeout_s=30.0,
-                    now=clock, resolver=resolver, sleep_fn=sleep_fn, max_tasks=max_confirm,
+                    allowed_hosts=allowed_hosts, user_agent=user_agent, timeout_s=30.0,
+                    now=run_clock.now(), resolver=resolver, sleep_fn=sleep_fn, max_tasks=max_confirm,
+                    clock=run_clock, should_stop=_out_of_time,
                 )
                 retailer_summary["queue"] = drain_result.tasks
                 for task_result in drain_result.tasks:
@@ -609,11 +510,13 @@ def run_tick(
     db_status: str
     try:
         with connect() as conn:
+            enable_incremental_commits(conn)
             if not table_exists(conn, "price_observations"):
                 db_status = "skipped: price_observations table does not exist yet"
                 _process_retailers(None)
             else:
                 _process_retailers(conn)
+                swept = sweep_deals(conn, run_clock.now())
                 db_status = f"connected: persisted {persisted_count} observation(s)"
     except DatabaseUnavailable as exc:
         db_status = f"dry-run (no DB): {exc}"
@@ -624,6 +527,8 @@ def run_tick(
     summary["db"] = db_status
     summary["retailers_skipped_deadline"] = retailers_skipped_deadline
     summary["max_confirm"] = max_confirm
+    summary["deadline_reached"] = deadline_reached
+    summary["deals_swept"] = swept
     summary["finished_at"] = datetime.now(timezone.utc).isoformat()
     return summary
 
@@ -689,7 +594,17 @@ def main(argv: list[str] | None = None) -> int:
     export_parser.add_argument(
         "--force",
         action="store_true",
-        help="Skip the integrity gate (all-retailers-stale check) and promote unconditionally",
+        help="Skip the integrity gate (dropped-deals check) and promote unconditionally",
+    )
+
+    subparsers.add_parser(
+        "backfill-categories",
+        help="Classify, hide clothing, fix names and add photos on stored rows (pause the crawl first)",
+    )
+
+    subparsers.add_parser(
+        "private-deals",
+        help="Turn owner-viewed captures into deals and write private/private-deals.json (never published)",
     )
 
     args = parser.parse_args(argv)
@@ -700,21 +615,68 @@ def main(argv: list[str] | None = None) -> int:
         tick_fetcher = None
         if args.fixtures_manifest:
             tick_fetcher = build_fixture_fetcher(args.fixtures_manifest, now=tick_now or datetime.now(timezone.utc))
-        summary = run_tick(
-            max_discovery_pages=args.max_discovery_pages,
-            use_stealth=args.use_stealth,
-            fetcher=tick_fetcher,
-            now=tick_now,
-            max_confirm=args.max_confirm,
-            deadline_seconds=args.deadline_seconds,
-        )
+        try:
+            summary = run_tick(
+                max_discovery_pages=args.max_discovery_pages,
+                use_stealth=args.use_stealth,
+                fetcher=tick_fetcher,
+                now=tick_now,
+                max_confirm=args.max_confirm,
+                deadline_seconds=args.deadline_seconds,
+            )
+        except BotIdentityError as exc:
+            logger.error("cli.no_bot_identity %s", exc)
+            json.dump({"error": {"code": "BOT_IDENTITY_MISSING", "message": str(exc), "details": {}}},
+                      sys.stdout, indent=2)
+            sys.stdout.write("\n")
+            return 1
         json.dump(summary, sys.stdout, indent=2, default=str)
         sys.stdout.write("\n")
         return 0
 
+    if args.command == "backfill-categories":
+        try:
+            with connect() as conn:
+                enable_incremental_commits(conn)
+                result = backfill(conn)
+        except DatabaseUnavailable as exc:
+            json.dump({"error": f"database_unavailable: {exc}"}, sys.stdout, indent=2)
+            sys.stdout.write("\n")
+            return 1
+        json.dump(asdict(result), sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        return 0
+
+    if args.command == "private-deals":
+        now = datetime.now(timezone.utc)
+        try:
+            with connect() as conn:
+                result = process_pending_captures(conn)
+                deals = fetch_private_deals(conn, now=now)
+        except DatabaseUnavailable as exc:
+            json.dump({"error": f"database_unavailable: {exc}"}, sys.stdout, indent=2)
+            sys.stdout.write("\n")
+            return 1
+        path = write_private_deals(deals, generated_at=now)
+        json.dump(
+            {
+                "captures_processed": result.processed,
+                "outcomes": result.outcomes,
+                "errors": result.errors,
+                "private_deals": len(deals),
+                "file": str(path),
+            },
+            sys.stdout,
+            indent=2,
+        )
+        sys.stdout.write("\n")
+        return 1 if result.errors else 0
+
     if args.command == "export":
         try:
             with connect() as conn:
+                if not args.dry_run:
+                    sweep_deals(conn, datetime.now(timezone.utc))
                 storage = build_storage_from_env()
                 outcome = run_export(conn, storage, force=args.force, dry_run=args.dry_run)
         except DatabaseUnavailable as exc:

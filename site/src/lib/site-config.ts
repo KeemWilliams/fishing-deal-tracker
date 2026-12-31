@@ -9,10 +9,19 @@ export const BASE_URL = import.meta.env.BASE_URL;
 // it lives so a rename later touches one constant instead of every page.
 export const SITE_NAME = 'Tackle Deals';
 
-export const SITE_TAGLINE = 'Fishing gear at 50% off or more, verified before we post it.';
+export const SITE_TAGLINE = 'Marked-down fishing tackle, with half off and up listed first.';
 
 // Minimum publishable discount. Mirrors config/deal_rules.yaml on the
 // scraper side (fpt/deals). Kept here only for copy, never for filtering
 // logic -- the feed itself only ever contains deals that already cleared
 // this bar.
 export const MIN_DISCOUNT_PCT = 50;
+
+// Mirror config/deal_rules.yaml, for the copy on /how-we-verify/.
+export const SECOND_LOOK_ABOVE_PCT = 85;
+export const SECOND_LOOK_MIN_HOURS = 6;
+export const REJECT_ABOVE_PCT = 95;
+export const DEAL_STALE_HOURS = 36;
+export const OWN_HISTORY_MIN_DAYS = 21;
+export const OWN_HISTORY_MIN_SPAN_DAYS = 30;
+export const CROSS_STORE_MAX_AGE_DAYS = 7;

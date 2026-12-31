@@ -1,0 +1,88 @@
+{
+ "products": [
+  {
+   "id": 1001,
+   "title": "Zoom Super Fluke Soft Bait",
+   "handle": "zoom-super-fluke-soft-bait",
+   "vendor": "Zoom",
+   "product_type": "Soft Baits",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/1001.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 10010,
+     "sku": "SYN1001",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "4.50",
+     "compare_at_price": "12.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 1002,
+   "title": "Strike King Squarebill Crankbait",
+   "handle": "strike-king-squarebill-crankbait",
+   "vendor": "Strike",
+   "product_type": "Crankbaits",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/1002.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 10020,
+     "sku": "SYN1002",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "4.20",
+     "compare_at_price": "7.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 1003,
+   "title": "Gamakatsu Worm Hook 6 Pack",
+   "handle": "gamakatsu-worm-hook-6-pack",
+   "vendor": "Gamakatsu",
+   "product_type": "Hooks",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/1003.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 10030,
+     "sku": "SYN1003",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "3.99",
+     "compare_at_price": null,
+     "available": true
+    }
+   ]
+  }
+ ]
+}

@@ -65,7 +65,7 @@ def test_build_request_uses_task_fields(adapter: SportsmansWarehouseAdapter):
 
 
 def test_capabilities_declare_catalog_listing_only(adapter: SportsmansWarehouseAdapter):
-    assert adapter.capabilities.page_types == frozenset({PageType.CATALOG_LISTING})
+    assert adapter.capabilities.page_types == frozenset({PageType.CLEARANCE_LISTING})
     assert adapter.capabilities.exposes_claimed_reference is True
     assert adapter.capabilities.exposes_gtin is False
     assert adapter.capabilities.requires_js is False

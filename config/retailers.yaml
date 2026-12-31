@@ -32,7 +32,9 @@ retailers:
     name: "Tackle Warehouse"
     base_url: "https://www.tacklewarehouse.com"
     adapter_slug: tackle_warehouse
-    enabled: true
+    # Disabled 2026-12-30: HTTP 403 on every request. We do not work around
+    # bot protection.
+    enabled: false
     allowed_hosts: [www.tacklewarehouse.com]
     stealth_approved: false
     policy: &conservative_policy
@@ -60,7 +62,9 @@ retailers:
     name: "Academy Sports + Outdoors"
     base_url: "https://www.academy.com"
     adapter_slug: academy
-    enabled: true
+    # Disabled 2026-12-30: answers with a real captcha page. We do not work around
+    # bot protection.
+    enabled: false
     allowed_hosts: [www.academy.com]
     stealth_approved: false
     policy: *conservative_policy
@@ -72,7 +76,7 @@ retailers:
     name: "J&H Tackle"
     base_url: "https://www.jandh.com"
     adapter_slug: jandh
-    enabled: true
+    enabled: false  # 2026-12-31: no clearance crawl page yet; re-enable when one is added
     allowed_hosts: [www.jandh.com]
     stealth_approved: false
     policy: *conservative_policy
@@ -92,7 +96,7 @@ retailers:
     name: "FishUSA"
     base_url: "https://www.fishusa.com"
     adapter_slug: fishusa
-    enabled: true
+    enabled: false  # 2026-12-31: no clearance crawl page yet; re-enable when one is added
     allowed_hosts: [www.fishusa.com]
     stealth_approved: false
     policy: *conservative_policy
@@ -104,7 +108,7 @@ retailers:
     name: "TackleDirect"
     base_url: "https://www.tackledirect.com"
     adapter_slug: tackledirect
-    enabled: true
+    enabled: false  # 2026-12-31: no clearance crawl page yet; re-enable when one is added
     allowed_hosts: [www.tackledirect.com]
     stealth_approved: false
     policy: *conservative_policy
@@ -116,7 +120,7 @@ retailers:
     name: "alltackle.com"
     base_url: "https://alltackle.com"
     adapter_slug: alltackle
-    enabled: true
+    enabled: false  # 2026-12-31: no clearance crawl page yet; re-enable when one is added
     allowed_hosts: [alltackle.com]
     stealth_approved: false
     policy: *conservative_policy
@@ -389,6 +393,55 @@ retailers:
     adapter_slug: sportsmans_guide
     enabled: true
     allowed_hosts: [www.sportsmansguide.com]
+    stealth_approved: false
+    policy: *conservative_policy
+    egress: {mode: DIRECT, proxy_url_env: null, api_key_env: null}
+    user_agent_profile: identified
+    tracked_url_cap: 2500
+
+  # --- Added 2026-12-31: Shopify clearance collections (migration 023) ---
+  - slug: fishermenssource
+    name: "Fishermen's Source"
+    base_url: "https://fishermenssource.com"
+    adapter_slug: fishermenssource
+    enabled: true
+    allowed_hosts: [fishermenssource.com]
+    stealth_approved: false
+    policy: *conservative_policy
+    egress: {mode: DIRECT, proxy_url_env: null, api_key_env: null}
+    user_agent_profile: identified
+    tracked_url_cap: 2500
+
+  - slug: thornebros
+    name: "Thorne Bros"
+    base_url: "https://www.thornebros.com"
+    adapter_slug: thornebros
+    enabled: true
+    allowed_hosts: [www.thornebros.com]
+    stealth_approved: false
+    policy: *conservative_policy
+    egress: {mode: DIRECT, proxy_url_env: null, api_key_env: null}
+    user_agent_profile: identified
+    tracked_url_cap: 2500
+
+  - slug: mossycreek
+    name: "Mossy Creek Fly Fishing"
+    base_url: "https://mossycreekflyfishing.com"
+    adapter_slug: mossycreek
+    enabled: true
+    allowed_hosts: [mossycreekflyfishing.com]
+    stealth_approved: false
+    policy: *conservative_policy
+    egress: {mode: DIRECT, proxy_url_env: null, api_key_env: null}
+    user_agent_profile: identified
+    tracked_url_cap: 2500
+
+  - slug: paddleva
+    name: "Appomattox River Company"
+    base_url: "https://paddleva.com"
+    adapter_slug: paddleva
+    enabled: true
+    allowed_hosts: [paddleva.com]
     stealth_approved: false
     policy: *conservative_policy
     egress: {mode: DIRECT, proxy_url_env: null, api_key_env: null}

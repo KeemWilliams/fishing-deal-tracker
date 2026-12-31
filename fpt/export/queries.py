@@ -11,15 +11,14 @@ future without code changes.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
 
-# Matches confirm.py's ConfirmContext.min_discount_pct default and the
-# architecture doc's headline rule (section 1, 6.3). Not read from the DB
-# because it is a publish-time threshold, not a per-deal fact.
-MIN_DISCOUNT_PCT = 50
+from fpt.deals.detect import load_deal_rules, lowest_discount_pct
+from fpt.deals.expiry_config import load_expiry_config
 
 _RETAILER_META_SQL = """
 SELECT
@@ -63,7 +62,8 @@ _ACTIVE_OFFER_COUNT_SQL = "SELECT count(*) AS n FROM offers WHERE is_active;"
 # Only ACTIVE deals are ever exported -- this is the "only confirmed deals"
 # publish rule. ACTIVE is reached only via the two-fetch confirmation path
 # (fpt/deals/confirm.py); CANDIDATE/CONFIRMING/HELD_REVIEW/REJECTED/EXPIRED
-# never leave this query. The explicit `confirming_observation_id IS NOT
+# never leave this query. `min_pct`/`below_pct` select the tier: the main
+# feed and the 30-49.99% file never share a deal. The explicit `confirming_observation_id IS NOT
 # NULL` guard is belt-and-suspenders with the status filter: per the
 # store-layer's in-progress migration 014, a confirmed/ACTIVE deal must
 # always carry a confirming observation, but the export never trusts status
@@ -105,6 +105,7 @@ SELECT
   r.slug AS retailer_slug,
   r.name AS retailer_name,
   l.url AS retailer_url,
+  l.image_url,
   o.condition,
   COALESCE(s.name, s.seller_key) AS seller_name,
   s.seller_type,
@@ -139,7 +140,10 @@ LEFT JOIN LATERAL (
   )
 ) lo ON true
 WHERE d.status = 'ACTIVE'
+  AND NOT p.is_hidden
+  AND d.discount_pct >= %(min_pct)s AND d.discount_pct < %(below_pct)s
   AND d.confirming_observation_id IS NOT NULL
+  AND lo.observed_at >= %(now)s - (%(stale_hours)s::text || ' hours')::interval
   AND (d.lane != 'USED' OR lo.shipping_cents IS NOT NULL)
 ORDER BY d.discount_pct DESC, d.detected_at DESC;
 """
@@ -167,8 +171,8 @@ ORDER BY p.slug, pv.label;
 # observations"). Without this filter, a variant page could keep showing an
 # offer whose last successful fetch was weeks ago as if it were current,
 # with only the (buried) `observed_at` timestamp to notice -- this is the
-# same "no fetch in 12h" staleness window the deals feed's retailer health
-# uses (fpt.export.build.STALE_AFTER_HOURS), applied per-offer here. Used
+# same age limit as deals and retailer health (deal_rules.yaml
+# expiry.stale_hours), applied per-offer here. Used
 # to build products/<slug>.json's `offers` array -- deliberately NOT
 # filtered to the deal's own retailer, so the product page shows every
 # retailer/condition currently and recently tracked for that variant.
@@ -187,6 +191,7 @@ SELECT
   r.slug AS retailer_slug,
   r.name AS retailer_name,
   l.url,
+  l.image_url,
   o.condition,
   COALESCE(s.name, s.seller_key) AS seller_name,
   s.seller_type,
@@ -243,8 +248,50 @@ def fetch_active_offer_count(conn: "psycopg.Connection") -> int:
         return int(row["n"]) if row else 0
 
 
-def fetch_active_deal_rows(conn: "psycopg.Connection") -> list[dict]:
-    return _fetch_all(conn, _ACTIVE_DEALS_SQL)
+# Deliberately separate from _ACTIVE_DEALS_SQL, and free of its joins, so it can
+# catch that query dropping rows. USED deals are left out of both sides of the
+# comparison because the feed may legitimately hide them (unknown shipping).
+_FRESH_ACTIVE_COUNT_SQL = """
+SELECT count(*) AS n FROM deals d
+WHERE d.status = 'ACTIVE' AND d.lane != 'USED' AND d.discount_pct >= %(min_pct)s
+  -- Hidden products are left out here as in the feed query. NOT EXISTS, so a
+  -- deal whose joins are broken still counts.
+  AND NOT EXISTS (
+    SELECT 1 FROM offers o
+    JOIN listings l ON l.id = o.listing_id
+    JOIN product_variants pv ON pv.id = l.variant_id
+    JOIN products p ON p.id = pv.product_id
+    WHERE o.id = d.offer_id AND p.is_hidden
+  )
+  AND EXISTS (
+    SELECT 1 FROM price_observations po
+    WHERE po.offer_id = d.offer_id AND po.quality = 'OK'
+      AND po.observed_at >= %(now)s - (%(stale_hours)s::text || ' hours')::interval
+  );
+"""
+
+
+def _age_limit_params(now: datetime | None) -> dict[str, Any]:
+    return {"now": now or datetime.now(timezone.utc), "stale_hours": load_expiry_config().stale_hours}
+
+
+def _main_tier_min_pct() -> float:
+    return load_deal_rules().get("min_discount_pct", 50.0)
+
+
+def fetch_active_deal_rows(
+    conn: "psycopg.Connection", *, now: datetime | None = None, second_tier: bool = False
+) -> list[dict]:
+    """The main feed's deals, or with `second_tier` the ones below it."""
+    main_min = _main_tier_min_pct()
+    bounds = (lowest_discount_pct(load_deal_rules()), main_min) if second_tier else (main_min, 101)
+    params = {**_age_limit_params(now), "min_pct": bounds[0], "below_pct": bounds[1]}
+    return _fetch_all(conn, _ACTIVE_DEALS_SQL, params)
+
+
+def fetch_fresh_active_deal_count(conn: "psycopg.Connection", *, now: datetime | None = None) -> int:
+    params = {**_age_limit_params(now), "min_pct": _main_tier_min_pct()}
+    return int(_fetch_all(conn, _FRESH_ACTIVE_COUNT_SQL, params)[0]["n"])
 
 
 def fetch_products_with_variants(conn: "psycopg.Connection", slugs: list[str]) -> list[dict]:
@@ -253,9 +300,12 @@ def fetch_products_with_variants(conn: "psycopg.Connection", slugs: list[str]) -
     return _fetch_all(conn, _PRODUCTS_WITH_VARIANTS_SQL, {"slugs": slugs})
 
 
-def fetch_variant_offers(conn: "psycopg.Connection", variant_ids: list[int], *, stale_hours: int = 12) -> list[dict]:
+def fetch_variant_offers(
+    conn: "psycopg.Connection", variant_ids: list[int], *, stale_hours: int | None = None
+) -> list[dict]:
     if not variant_ids:
         return []
+    stale_hours = stale_hours or load_expiry_config().stale_hours
     return _fetch_all(conn, _VARIANT_OFFERS_SQL, {"variant_ids": variant_ids, "stale_hours": stale_hours})
 
 

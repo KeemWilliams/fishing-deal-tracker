@@ -106,3 +106,15 @@ class TestRedaction:
             fetcher.fetch(_request(), EgressConfig(mode="DIRECT"), "ua", 10.0)
         assert "hunter2" not in str(excinfo.value)
         assert "REDACTED" in str(excinfo.value)
+
+
+def test_a_full_shopify_page_is_not_dropped_for_its_size(monkeypatch, tmp_path):
+    """A limit=250 products.json page was measured at 8.65 MB."""
+    fetcher = HttpFetcher(snapshot_dir=tmp_path)
+    body = b"x" * 9_000_000
+    monkeypatch.setattr(fetcher, "_do_fetch", lambda *a, **k: _scrapling_response(body))
+
+    response = fetcher.fetch(
+        _request("https://x.com/collections/sale/products.json?limit=250"), EgressConfig(mode="DIRECT"), "test-agent", 5.0)
+
+    assert len(response.body) == len(body)

@@ -1,7 +1,7 @@
-import type { Condition, Deal, DealQualityTier, ProductVariant } from './types';
+import type { Condition, Deal } from './types';
 
 export function formatCents(cents: number | null | undefined): string {
-  if (cents === null || cents === undefined) return '—';
+  if (cents === null || cents === undefined) return 'Price unknown';
   return (cents / 100).toLocaleString('en-US', {
     style: 'currency',
     currency: 'USD',
@@ -9,10 +9,8 @@ export function formatCents(cents: number | null | undefined): string {
 }
 
 export function formatPct(pct: number): string {
-  // Discounts are always whole-ish numbers from the feed (e.g. 50.0), but
-  // guard against a stray decimal so the badge never shows "50.333333% off".
-  const rounded = Math.round(pct * 10) / 10;
-  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+  // Always the floor: 49.6 must read 49%, never round up into the next tier.
+  return `${Math.floor(pct)}%`;
 }
 
 const RELATIVE_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
@@ -62,11 +60,11 @@ const CONDITION_LABELS: Record<Condition, string> = {
   NEW: 'New',
   NEW_OPEN_BOX: 'Open box',
   REFURBISHED: 'Refurbished',
-  USED_LIKE_NEW: 'Used — like new',
-  USED_VERY_GOOD: 'Used — very good',
-  USED_GOOD: 'Used — good',
-  USED_ACCEPTABLE: 'Used — acceptable',
-  USED_UNGRADED: 'Used — condition not graded',
+  USED_LIKE_NEW: 'Used, like new',
+  USED_VERY_GOOD: 'Used, very good',
+  USED_GOOD: 'Used, good',
+  USED_ACCEPTABLE: 'Used, acceptable',
+  USED_UNGRADED: 'Used, condition not graded',
 };
 
 export function conditionLabel(condition: Condition): string {
@@ -85,21 +83,18 @@ const CATEGORY_LABELS: Record<string, string> = {
   hard_bait: 'Hard baits',
   line: 'Line',
   terminal: 'Terminal tackle',
+  net: 'Nets',
+  electronics: 'Electronics',
+  kayak: 'Kayaks and paddles',
+  apparel: 'Apparel',
+  tackle_storage: 'Tackle storage',
+  tools: 'Tools',
+  waders: 'Waders & footwear',
   other: 'Other gear',
 };
 
 export function categoryLabel(category: string): string {
   return CATEGORY_LABELS[category] ?? category;
-}
-
-const TIER_LABELS: Record<DealQualityTier, string> = {
-  EXCEPTIONAL: 'Exceptional deal',
-  STRONG: 'Strong deal',
-  GOOD: 'Good deal',
-};
-
-export function dealTierLabel(tier: DealQualityTier): string {
-  return TIER_LABELS[tier] ?? tier;
 }
 
 const PLACEHOLDER_PRODUCT_NAMES = new Set(['default title', 'default', '']);
@@ -138,72 +133,48 @@ export function displayProductName(name: string, slug: string): string {
 }
 
 /**
- * Short caption for what a deal's discount percentage is measured against --
- * shown as a small line under the big discount number so the number is never
- * presented without its basis. Mirrors the "what we measure against" section
- * on /how-we-verify/.
+ * Plain sentence naming what a deal's percentage is measured against, so the
+ * number is never shown without its basis. Mirrors /how-we-verify/.
  */
 export function discountReferenceCaption(deal: Deal): string {
   if (deal.lane === 'VERIFIED' && deal.reference) {
     switch (deal.reference.kind) {
       case 'OWN_HISTORY_MEDIAN_90D':
-        return 'vs 90-day typical price';
+        return 'Compared with our 90-day typical price';
       case 'CROSS_RETAILER_NEW':
-        return 'vs lowest new price elsewhere';
+        return 'Compared with the lowest new price elsewhere';
       case 'DATA_API_HISTORY':
-        return 'vs tracked price history';
+        return 'Compared with tracked price history';
     }
   }
   if (deal.lane === 'CLAIMED' && deal.claimed_reference) {
     const retailer = deal.retailer_name ?? deal.retailer_slug;
     switch (deal.claimed_reference.kind) {
       case 'MSRP':
-        return `vs ${retailer}'s MSRP`;
+        return `Compared with ${retailer}'s MSRP`;
       case 'WAS':
-        return `vs ${retailer}'s "was" price`;
+        return `Compared with ${retailer}'s "was" price`;
       case 'LIST':
-        return `vs ${retailer}'s list price`;
+        return `Compared with ${retailer}'s list price`;
     }
   }
   if (deal.lane === 'USED' && deal.reference) {
-    return 'vs current new price';
+    return 'Compared with the current new price';
   }
   return '';
 }
 
-export interface VariantDiscount {
-  pct: number;
-  currentCents: number;
-  referenceCents: number;
-  caption: string;
+/**
+ * Feed names sometimes arrive entirely in capitals. Title-case those, leaving
+ * model codes and short words (XXL, SX) alone.
+ */
+export function tidyCaps(name: string): string {
+  if (name !== name.toUpperCase()) return name;
+  return name.replace(/(?<![A-Z0-9])(?:[A-Z][A-Z'\u2019]{3,}|TEE|HAT|CAP|ROD)(?![A-Z0-9])/g, (word) => word.charAt(0) + word.slice(1).toLowerCase());
 }
 
-/**
- * Derives a "% off" figure for a product-page variant purely from data
- * already on the Product payload -- no cross-reference to the deals feed
- * needed. Reference price is the highest price_cents seen in the variant's
- * 90-day history (its "typical" price before any markdown); current price is
- * the lowest price among in-stock offers (falling back to the lowest offer
- * overall if none are in stock). Returns null when there isn't enough
- * history to say anything meaningful (fewer than 2 points, or the "current"
- * price isn't actually lower than the reference).
- */
-export function computeVariantDiscount(variant: ProductVariant): VariantDiscount | null {
-  if (variant.history.length < 2 || variant.offers.length === 0) return null;
-
-  const referenceCents = Math.max(...variant.history.map((point) => point.price_cents));
-
-  const inStockOffers = variant.offers.filter((offer) => offer.availability === 'IN_STOCK');
-  const candidateOffers = inStockOffers.length > 0 ? inStockOffers : variant.offers;
-  const currentCents = Math.min(...candidateOffers.map((offer) => offer.price_cents));
-
-  if (referenceCents <= 0 || currentCents >= referenceCents) return null;
-
-  const pct = ((referenceCents - currentCents) / referenceCents) * 100;
-  return {
-    pct,
-    currentCents,
-    referenceCents,
-    caption: 'vs 90-day high',
-  };
+export function formatDay(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return 'unknown date';
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }

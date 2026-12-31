@@ -5,3 +5,18 @@ __pycache__/
 .env
 .env.local
 .neon
+
+# Private deals from owner-viewed captures. Never commit or publish.
+/private/
+
+# Generated deals feed: local export default, CI export, and the copy served
+# by the site build.
+/exports_output/
+/.export_output/
+/site/public/feed/
+
+# Real saved retailer pages and API captures. Local only: this app is mirrored
+# to a public repo. Tests that need them are marked `real_pages`.
+/tests/fixtures/real_pages/
+/tests/fixtures/_capture/dicks_search_sale.json
+/tests/fixtures/_capture/cabelas_coveo_rods.json

@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
@@ -56,6 +57,10 @@ CAPTURE_PATH = "/v1/captures"
 HEALTH_PATH = "/healthz"
 
 TOKEN_ENV_VAR = "FPT_CAPTURE_TOKEN"
+
+# Limits on reading a body that is about to be refused.
+MAX_DISCARD_BYTES = 8 * MAX_BODY_BYTES
+MAX_DISCARD_SECONDS = 2.0
 
 # Rate limit: blunt a malfunctioning extension (e.g. an infinite retry loop), not a real
 # multi-tenant abuse defense -- see ratelimit.py docstring.
@@ -87,6 +92,33 @@ class CaptureRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _discard_body(self) -> None:
+        """Read and drop the request body before refusing it: closing with
+        unread data resets the connection, and the client loses the reply.
+        Bounded in bytes and in total time."""
+        try:
+            remaining = min(int(self.headers.get("Content-Length") or 0), MAX_DISCARD_BYTES)
+        except ValueError:
+            return
+        deadline = time.monotonic() + MAX_DISCARD_SECONDS
+        previous_timeout = self.connection.gettimeout()
+        try:
+            while remaining > 0 and (left := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(left)
+                chunk = self.rfile.read1(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:  # slow or vanished client: reply anyway
+            pass
+        finally:
+            self.connection.settimeout(previous_timeout)
+
+    def _refuse(self, status: int, code: str, message: str) -> None:
+        """An error reply sent before the body has been read."""
+        self._discard_body()
+        self._send_error_json(status, code, message)
+
     def _send_error_json(self, status: int, code: str, message: str) -> None:
         body = _error_body(code, message)
         self.send_response(status)
@@ -110,16 +142,16 @@ class CaptureRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib method name
         if self.path != CAPTURE_PATH:
-            self._send_error_json(404, "NOT_FOUND", "unknown path")
+            self._refuse(404, "NOT_FOUND", "unknown path")
             return
 
         if not self._authorized():
-            self._send_error_json(401, "UNAUTHORIZED", "missing or invalid bearer token")
+            self._refuse(401, "UNAUTHORIZED", "missing or invalid bearer token")
             return
 
         client_ip = self.client_address[0] if self.client_address else "unknown"
         if not _rate_limiter.allow(client_ip):
-            self._send_error_json(429, "RATE_LIMITED", "too many capture requests, slow down")
+            self._refuse(429, "RATE_LIMITED", "too many capture requests, slow down")
             return
 
         content_length_header = self.headers.get("Content-Length")
@@ -132,7 +164,7 @@ class CaptureRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json(400, "VALIDATION_ERROR", "Content-Length is not a valid integer")
             return
         if content_length < 0 or content_length > MAX_BODY_BYTES:
-            self._send_error_json(413, "PAYLOAD_TOO_LARGE", f"body must be at most {MAX_BODY_BYTES} bytes")
+            self._refuse(413, "PAYLOAD_TOO_LARGE", f"body must be at most {MAX_BODY_BYTES} bytes")
             return
 
         raw_body = self.rfile.read(content_length)
