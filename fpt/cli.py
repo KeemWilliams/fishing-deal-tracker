@@ -53,6 +53,7 @@ from fpt.store.backfill_categories import backfill
 from fpt.store.deals import sweep_deals
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
+_NOT_SEEDED_WARNING = "retailer not seeded in DB (see db/migrations/012); persistence skipped"
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,10 @@ def _load_yaml(path: Path) -> dict:
 def _enabled_retailers() -> list[dict]:
     data = _load_yaml(CONFIG_DIR / "retailers.yaml")
     return [r for r in (data.get("retailers") or []) if r.get("enabled")]
+
+
+class UnknownOrDisabledStore(ValueError):
+    """`tick --only` named a store that is not in the enabled list."""
 
 
 def _least_recently_swept_first(conn, retailers: list[dict]) -> list[dict]:
@@ -229,8 +234,14 @@ def run_tick(
     deadline_seconds: float | None = None,
     wall_clock: Callable[[], float] | None = None,
     clock: Callable[[], datetime] | None = None,
+    only: str | None = None,
 ) -> dict:
-    """`max_confirm` (mission item 4, throughput): caps how many QUEUED
+    """`only` restricts the tick to one enabled store (one CI matrix leg) and
+    skips the global deal sweep, which would expire other stores' deals while
+    their legs are still running; `export` runs it once afterwards. Raises
+    `UnknownOrDisabledStore` before any request or write.
+
+    `max_confirm` (mission item 4, throughput): caps how many QUEUED
     ENROLL/CONFIRM/HOT/BASELINE crawl_tasks `drain_retailer_queue` will
     lease PER RETAILER, per tick -- passed straight through to that
     function's own `max_tasks` parameter (default there is 50). With N
@@ -254,6 +265,11 @@ def run_tick(
     the real time; passing `now` instead freezes it there, advanced only by
     the delays slept (offline fixture runs).
     """
+    enabled = _enabled_retailers()
+    if only is not None:
+        enabled = [r for r in enabled if r["slug"] == only]
+        if not enabled:
+            raise UnknownOrDisabledStore(f"store {only!r} is unknown or not enabled in config/retailers.yaml")
     # Looked up on `time` at call time (not bound as a default parameter
     # value) so `monkeypatch.setattr(cli_module.time, "sleep", ...)` in
     # tests -- the only way to intercept sleeping through `main()`, which
@@ -303,7 +319,7 @@ def run_tick(
     def _process_retailers(conn) -> None:
         nonlocal task_id_counter, persisted_count
 
-        retailers = _enabled_retailers()
+        retailers = enabled
         if conn is not None:
             retailers = _least_recently_swept_first(conn, retailers)
         for retailer_cfg in retailers:
@@ -348,7 +364,7 @@ def run_tick(
 
             retailer_id = _resolve_retailer_id(conn, slug) if conn is not None else None
             if conn is not None and retailer_id is None:
-                retailer_summary["warning"] = "retailer not seeded in DB (see db/migrations/012); persistence skipped"
+                retailer_summary["warning"] = _NOT_SEEDED_WARNING
 
             policy_cfg = dict(retailer_cfg.get("policy", {}))
             crawl_delay = robots_gate.crawl_delay(
@@ -516,7 +532,8 @@ def run_tick(
                 _process_retailers(None)
             else:
                 _process_retailers(conn)
-                swept = sweep_deals(conn, run_clock.now())
+                if only is None:
+                    swept = sweep_deals(conn, run_clock.now())
                 db_status = f"connected: persisted {persisted_count} observation(s)"
     except DatabaseUnavailable as exc:
         db_status = f"dry-run (no DB): {exc}"
@@ -538,6 +555,13 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     tick_parser = subparsers.add_parser("tick", help="Run one scheduler tick")
+    tick_parser.add_argument(
+        "--only",
+        default=None,
+        metavar="SLUG",
+        help="Crawl only this enabled store and skip the global deal sweep (run `export` afterwards, "
+             "which sweeps). Exits 1 if the store is unknown or disabled, or the database or its retailer row is missing.",
+    )
     tick_parser.add_argument(
         "--max-discovery-pages",
         type=int,
@@ -623,16 +647,36 @@ def main(argv: list[str] | None = None) -> int:
                 now=tick_now,
                 max_confirm=args.max_confirm,
                 deadline_seconds=args.deadline_seconds,
+                only=args.only,
             )
+        except UnknownOrDisabledStore as exc:
+            logger.error("cli.unknown_or_disabled_store %s", exc)
+            json.dump({"error": {"code": "UNKNOWN_OR_DISABLED_STORE", "message": str(exc), "details": {}}},
+                      sys.stdout, indent=2)
+            sys.stdout.write("\n")
+            return 1
         except BotIdentityError as exc:
             logger.error("cli.no_bot_identity %s", exc)
             json.dump({"error": {"code": "BOT_IDENTITY_MISSING", "message": str(exc), "details": {}}},
                       sys.stdout, indent=2)
             sys.stdout.write("\n")
             return 1
+        # A matrix leg that never reached the database stored nothing: go red.
+        # So must a store with no `retailers` row, which persistence skips.
+        failure: tuple[str, str] | None = None
+        if args.only is not None:
+            if not summary["db"].startswith("connected"):
+                failure = ("DB_NOT_CONNECTED", "ran without a usable database")
+            elif any(r.get("warning") == _NOT_SEEDED_WARNING for r in summary["retailers"]):
+                failure = ("RETAILER_NOT_SEEDED", "has no row in the retailers table")
+        if failure:
+            code, reason = failure
+            message = f"store {args.only!r} {reason}, so nothing was saved"
+            logger.error("cli.%s %s", code.lower(), message)
+            summary["error"] = {"code": code, "message": message, "details": {}}
         json.dump(summary, sys.stdout, indent=2, default=str)
         sys.stdout.write("\n")
-        return 0
+        return 1 if failure else 0
 
     if args.command == "backfill-categories":
         try:

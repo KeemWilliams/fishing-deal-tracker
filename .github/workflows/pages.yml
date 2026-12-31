@@ -17,16 +17,15 @@ name: Deploy Pages
 # workflow) handles that sync. From here, `site/`, `run.py`, `fpt/`,
 # `requirements.txt` etc. are all at the repo root, same as crawl.yml.
 
-# Publishes after EVERY completed crawl, failed ones included, so that deals
-# past the freshness limit still drop off the page while crawls are failing.
-# The export reads only rows already committed to the database. There is no
-# separate schedule: crawl.yml is the only clock.
+# Manual republish without crawling. Scheduled publishing is done by the
+# finalize and deploy jobs in crawl.yml, which run even when crawl legs fail.
+# Keep the export and build steps here and there in step.
+#
+# Unlike crawl.yml, this workflow publishes a feed with no deals if the
+# database really holds none.
 
 on:
   workflow_dispatch: {}
-  workflow_run:
-    workflows: ["Daily crawl"]
-    types: [completed]
 
 concurrency:
   group: pages

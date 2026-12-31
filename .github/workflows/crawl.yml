@@ -6,6 +6,11 @@ name: Daily crawl
 # deal survives one missed run inside the 36-hour freshness limit.
 # Big-box retailers (Bass Pro/Cabela's/Dick's) stay disabled in config:
 # GitHub runners are datacenter IPs that Akamai blocks, same as before.
+#
+# setup (migrate once, list stores) -> crawl (one leg per enabled store)
+# -> finalize (sweep, export, build site) -> deploy (GitHub Pages).
+# A failed leg turns the run red, but finalize still publishes what the other
+# legs saved. The store list comes from config/retailers.yaml.
 
 on:
   schedule:
@@ -24,9 +29,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  crawl:
+  setup:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    outputs:
+      stores: ${{ steps.matrix.outputs.stores }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -41,13 +48,150 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      # The only place migrations run: parallel legs would race each other.
       - name: Apply migrations (idempotent)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python deploy/migrate.py
 
+      # Assigned on its own line so a failing script fails the step.
+      - name: List crawlable stores
+        id: matrix
+        run: |
+          stores=$(python deploy/list_crawlable_stores.py)
+          echo "stores=$stores" >> "$GITHUB_OUTPUT"
+
+  crawl:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # Bounds the number of open database connections.
+      max-parallel: 5
+      matrix:
+        store: ${{ fromJSON(needs.setup.outputs.stores) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # tick exits 0 when it cannot reach the database and saves nothing, so
+      # the summary is checked too. "shell: bash" turns on pipefail.
       - name: Run crawl tick
+        shell: bash
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           FISHPRICEBOT_CONTACT: ${{ secrets.FISHPRICEBOT_CONTACT }}
-        run: python run.py tick
+          STORE: ${{ matrix.store }}
+        run: |
+          python run.py tick --only "$STORE" | tee "${RUNNER_TEMP}/tick.json"
+          if ! grep -q '"db": "connected:' "${RUNNER_TEMP}/tick.json"; then
+            echo "::error::${STORE}: the tick did not save to the database (see \"db\" in the summary)"
+            exit 1
+          fi
+
+  # Same export and site build as pages.yml. Keep the two in step.
+  finalize:
+    needs: crawl
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EXPORT_STORAGE_BACKEND: local
+      EXPORT_LOCAL_DIR: ${{ github.workspace }}/.export_output
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      # Runs the 36h sweep once, then exports. Exits 1 if the feed fails its
+      # schema or integrity gate, which stops the publish.
+      - name: Export deals feed
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          FISHPRICEBOT_CONTACT: ${{ secrets.FISHPRICEBOT_CONTACT }}
+        run: python run.py export
+
+      # The export gate accepts a feed that is empty because the database is.
+      # An unattended run must not replace the live site with one. To publish
+      # an empty feed on purpose, run "Deploy Pages" by hand.
+      - name: Refuse an empty feed
+        run: |
+          python - <<'PY'
+          import json, os, sys
+
+          path = os.path.join(os.environ["EXPORT_LOCAL_DIR"], "latest", "deals.json")
+          with open(path, encoding="utf-8") as handle:
+              count = len(json.load(handle)["deals"])
+          print(f"deals.json holds {count} deals")
+          if count == 0:
+              print("::error::The export has no deals. The live site was left unchanged.")
+              sys.exit(1)
+          PY
+
+      - name: Copy feed into site/public/feed
+        run: |
+          mkdir -p site/public/feed
+          cp -r "${EXPORT_LOCAL_DIR}/latest/." site/public/feed/
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install site dependencies
+        working-directory: site
+        run: npm ci
+
+      - name: Build site
+        working-directory: site
+        env:
+          FEED_LOCAL_DIR: ${{ env.EXPORT_LOCAL_DIR }}
+          PUBLIC_FEED_BASE_URL: /fishing-deal-tracker/feed
+        run: npm run build
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist
+
+  deploy:
+    needs: finalize
+    # always(): without it, one red crawl leg would skip this job. The result
+    # check keeps a failed or refused export from being deployed.
+    if: always() && needs.finalize.result == 'success'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
