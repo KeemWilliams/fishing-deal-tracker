@@ -17,7 +17,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import yaml
 
@@ -216,8 +216,30 @@ def load_allowed_hosts(retailer_slug: str, *, config_path: Path | None = None) -
     return FALLBACK_ALLOWED_HOSTS.get(retailer_slug, frozenset())
 
 
+# A backslash or a control character is read differently by browsers and by
+# urlsplit, so the host checked would not be the host visited.
+_MISLEADING_CHARS_RE = re.compile(r"[\\\x00-\x1f\x7f-\x9f]")
+
+
+# Twice the 2,048 that sitemaps and image links keep to, so a long tracking query
+# still passes, and well inside the 8 KB request line that common servers accept.
+MAX_URL_LENGTH = 4096
+
+
+def is_misleading_url(url: str) -> bool:
+    """A backslash, control character, credentials, port or excessive length:
+    refuse the URL."""
+    if len(url) > MAX_URL_LENGTH or _MISLEADING_CHARS_RE.search(url):
+        return True
+    try:
+        parts = urlsplit(url)
+        return "@" in parts.netloc or parts.port is not None
+    except ValueError:
+        return True
+
+
 def _is_safe_https_url(url: str, allowed_hosts: frozenset[str]) -> bool:
-    if not allowed_hosts:
+    if not allowed_hosts or is_misleading_url(url):
         return False
     try:
         parts = urlsplit(url)
@@ -248,6 +270,31 @@ def sanitize_offer_url(
         if url and _is_safe_https_url(url, allowed_hosts):
             return url
     return None
+
+
+MAX_IMAGE_URL_LEN = 2048
+
+
+def sanitize_image_url(
+    candidate: str | None, *, base_url: str, allowed_hosts: frozenset[str]
+) -> str | None:
+    """A photo address safe to store and publish, or None. Relative addresses
+    resolve against `base_url`. The same rule the site applies before loading
+    it: https, an allowed host, no port or credentials. There is no fallback:
+    a row without a photo has no photo."""
+    # Checked before urljoin, which silently removes tabs and newlines.
+    if not candidate or not candidate.strip() or _MISLEADING_CHARS_RE.search(candidate.strip()):
+        return None
+    try:
+        url = urljoin(base_url, candidate.strip())
+        parts = urlsplit(url)
+        if parts.port is not None or parts.username or parts.password:
+            return None
+    except ValueError:
+        return None
+    if len(url) > MAX_IMAGE_URL_LEN:
+        return None
+    return sanitize_offer_url(url, allowed_hosts=allowed_hosts)
 
 
 def decode_html(body: bytes) -> str:

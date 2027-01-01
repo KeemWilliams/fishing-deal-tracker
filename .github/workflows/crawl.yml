@@ -7,10 +7,13 @@ name: Daily crawl
 # Big-box retailers (Bass Pro/Cabela's/Dick's) stay disabled in config:
 # GitHub runners are datacenter IPs that Akamai blocks, same as before.
 #
-# setup (migrate once, list stores) -> crawl (one leg per enabled store)
-# -> finalize (sweep, export, build site) -> deploy (GitHub Pages).
-# A failed leg turns the run red, but finalize still publishes what the other
-# legs saved. The store list comes from config/retailers.yaml.
+# setup (migrate once, list legs) -> crawl (one leg for all Shopify stores, one
+# for each other store) -> finalize (sweep, export, build site) -> deploy
+# (GitHub Pages), with report beside finalize.
+# A failed leg turns the run red, and report turns it red when a quarter or more
+# of the stores were not read. Neither stops finalize publishing what was saved.
+# A refused store (429/403) is never worked around: no proxy, no other runner,
+# no other identity. The legs come from config/retailers.yaml.
 
 on:
   schedule:
@@ -33,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      stores: ${{ steps.matrix.outputs.stores }}
+      legs: ${{ steps.matrix.outputs.legs }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -58,19 +61,20 @@ jobs:
       - name: List crawlable stores
         id: matrix
         run: |
-          stores=$(python deploy/list_crawlable_stores.py)
-          echo "stores=$stores" >> "$GITHUB_OUTPUT"
+          legs=$(python deploy/list_crawlable_stores.py)
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
 
   crawl:
+    name: crawl (${{ matrix.leg.name }})
     needs: setup
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.leg.timeout_minutes }}
     strategy:
       fail-fast: false
       # Bounds the number of open database connections.
       max-parallel: 5
       matrix:
-        store: ${{ fromJSON(needs.setup.outputs.stores) }}
+        leg: ${{ fromJSON(needs.setup.outputs.legs) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -92,13 +96,63 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           FISHPRICEBOT_CONTACT: ${{ secrets.FISHPRICEBOT_CONTACT }}
-          STORE: ${{ matrix.store }}
+          STORES: ${{ matrix.leg.stores }}
+          GAP_SECONDS: ${{ matrix.leg.gap_seconds }}
+          DEADLINE_SECONDS: ${{ matrix.leg.deadline_seconds }}
         run: |
-          python run.py tick --only "$STORE" | tee "${RUNNER_TEMP}/tick.json"
+          python run.py tick --only "$STORES" --store-gap-seconds "$GAP_SECONDS" \
+            --deadline-seconds "$DEADLINE_SECONDS" | tee "${RUNNER_TEMP}/tick.json"
           if ! grep -q '"db": "connected:' "${RUNNER_TEMP}/tick.json"; then
-            echo "::error::${STORE}: the tick did not save to the database (see \"db\" in the summary)"
+            echo "::error::${STORES}: the tick did not save to the database (see \"db\" in the summary)"
             exit 1
           fi
+
+      # Artifacts of a public repository are public: only the store results.
+      - name: Keep the store results
+        if: always()
+        run: |
+          python deploy/crawl_report.py extract "${RUNNER_TEMP}/tick.json" "${RUNNER_TEMP}/results.json"
+
+      - name: Upload the store results for the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tick-${{ matrix.leg.name }}
+          path: ${{ runner.temp }}/results.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Lists stores OK, empty and refused, and fails when too many were not read.
+  # Nothing needs this job, so it never holds back publishing.
+  report:
+    needs: [setup, crawl]
+    if: always() && needs.setup.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Collect store results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: tick-*
+          path: ${{ runner.temp }}/ticks
+
+      - name: Report refused, empty and OK stores
+        shell: bash
+        run: |
+          python deploy/crawl_report.py "${RUNNER_TEMP}/ticks" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Same export and site build as pages.yml. Keep the two in step.
   finalize:

@@ -228,14 +228,11 @@ class HttpFetcher:
 
         from scrapling.fetchers import Fetcher
 
-        # Security review M3: cap redirect hops. Combined with
-        # fpt/fetch/url_safety.py's post-fetch check of `final_url`, a
-        # malicious or misconfigured redirect chain can neither run away
-        # indefinitely nor land somewhere off the retailer's allowlist.
         kwargs = {
             "headers": headers,
             "timeout": timeout_s,
-            "max_redirects": MAX_REDIRECTS,
+            # fpt/fetch/url_safety.py follows them, checking each target first.
+            "follow_redirects": False,
             "stealthy_headers": False,
             "impersonate": None,
             # Retried below: a retry inside scrapling would reuse the buffer.

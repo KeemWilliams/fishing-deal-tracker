@@ -34,6 +34,7 @@ from pathlib import Path
 import psycopg
 import yaml
 
+from fpt.core import store_config
 from fpt.core.models import CONDITION_GROUP
 from fpt.deals.confirm import ConfirmContext, ConfirmResult
 from fpt.deals.detect import DealCandidate, load_deal_rules, lowest_discount_pct, min_saving_cents
@@ -185,7 +186,7 @@ def resolve_cross_retailer(
         FROM listings l2
         JOIN offers o2 ON o2.listing_id = l2.id AND o2.condition_group = 'NEW' AND o2.is_active
         JOIN sellers s2 ON s2.id = o2.seller_id AND s2.seller_type = 'FIRST_PARTY'
-        JOIN retailers r2 ON r2.id = l2.retailer_id
+        JOIN retailers r2 ON r2.id = l2.retailer_id AND r2.slug = ANY(%(stores)s)
         JOIN product_variants pv2 ON pv2.id = l2.variant_id
         JOIN products p2 ON p2.id = pv2.product_id
         JOIN LATERAL (
@@ -211,6 +212,7 @@ def resolve_cross_retailer(
             "offer_id": offer_id,
             "unit_count": unit_count,
             "category": category,
+            "stores": store_config.enabled_slugs(),
         },
     )
     candidates = [
@@ -272,6 +274,7 @@ def resolve_current_new_reference_with_identity(
           COALESCE(po2.price_cents + po2.shipping_cents, po2.price_cents) AS landed_price_cents,
           l2.variant_key_observed, l2.unit_count
         FROM listings l2
+        JOIN retailers r2 ON r2.id = l2.retailer_id AND r2.slug = ANY(%s)
         JOIN offers o2 ON o2.listing_id = l2.id AND o2.condition_group = 'NEW' AND o2.is_active
         JOIN LATERAL (
           SELECT price_cents, shipping_cents, observed_at
@@ -283,7 +286,7 @@ def resolve_current_new_reference_with_identity(
         WHERE l2.variant_id = %s AND o2.id != %s
         ORDER BY l2.retailer_id, po2.observed_at DESC
         """,
-        (_CURRENT_NEW_MAX_AGE_HOURS, variant_id, exclude_offer_id),
+        (store_config.enabled_slugs(), _CURRENT_NEW_MAX_AGE_HOURS, variant_id, exclude_offer_id),
     )
     rows = [(r[0], r[1], r[2]) for r in cur.fetchall() if r[0] is not None]
     if not rows:
@@ -306,6 +309,7 @@ def resolve_current_new_for_variant(cur, *, variant_id: int | None, exclude_offe
         SELECT DISTINCT ON (l2.retailer_id)
           COALESCE(po2.price_cents + po2.shipping_cents, po2.price_cents) AS landed_price_cents
         FROM listings l2
+        JOIN retailers r2 ON r2.id = l2.retailer_id AND r2.slug = ANY(%s)
         JOIN offers o2 ON o2.listing_id = l2.id AND o2.condition_group = 'NEW' AND o2.is_active
         JOIN LATERAL (
           SELECT price_cents, shipping_cents, observed_at
@@ -317,7 +321,7 @@ def resolve_current_new_for_variant(cur, *, variant_id: int | None, exclude_offe
         WHERE l2.variant_id = %s AND o2.id != %s
         ORDER BY l2.retailer_id, po2.observed_at DESC
         """,
-        (_CURRENT_NEW_MAX_AGE_HOURS, variant_id, exclude_offer_id),
+        (store_config.enabled_slugs(), _CURRENT_NEW_MAX_AGE_HOURS, variant_id, exclude_offer_id),
     )
     prices = [row[0] for row in cur.fetchall() if row[0] is not None]
     return resolve_used_reference(prices)

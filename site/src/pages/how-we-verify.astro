@@ -10,11 +10,22 @@ import {
   SECOND_LOOK_ABOVE_PCT,
   SECOND_LOOK_MIN_HOURS,
 } from '../lib/site-config';
+import { loadDeals, loadSecondTierDeals } from '../lib/feed';
+import { comparisonLine } from '../lib/format';
+
+// Read from the same files the lists are built from, so it cannot drift.
+let today: string | null = null;
+try {
+  today = comparisonLine([...(await loadDeals()).deals, ...((await loadSecondTierDeals())?.deals ?? [])]);
+} catch (err) {
+  console.error('Deals feed failed to load:', err);
+}
 ---
 
 <BaseLayout title="How we check deals" description="How we work out discounts, when a deal is published and when it is dropped.">
   <div class="mx-auto max-w-2xl px-4 py-10 sm:px-6">
     <h1 class="text-2xl font-bold text-neutral-900 dark:text-white sm:text-3xl">How we check deals</h1>
+    {today && <p class="today" data-testid="comparison-today">{today}</p>}
 
     <div class="mt-6 space-y-6 text-neutral-700 dark:text-neutral-300">
       <section>

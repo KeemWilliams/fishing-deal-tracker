@@ -1,38 +1,60 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import ProductImage from '../../components/ProductImage.astro';
-import PriceSparkline from '../../components/PriceSparkline.astro';
+import ProductOption from '../../components/ProductOption.astro';
 import { loadDeals, loadProductPages, loadSecondTierDeals } from '../../lib/feed';
-import { formatCents, formatAbsoluteTime, categoryLabel, conditionLabel, discountReferenceCaption, displayProductName, tidyCaps } from '../../lib/format';
-import { knownBrand, variantName } from '../../lib/cards';
-import { safeImageUrl, safeRetailerUrl } from '../../lib/safe-url';
+import { formatAbsoluteTime, categoryLabel, displayProductName, tidyCaps } from '../../lib/format';
+import { knownBrand } from '../../lib/cards';
+import { flatHistory, hasBest, hasChart, productOptions } from '../../lib/product';
+import { safeImageUrl } from '../../lib/safe-url';
+import { BASE_URL } from '../../lib/site-config';
+import type { Deal } from '../../lib/types';
 
 export async function getStaticPaths() {
   const products = await loadProductPages();
-  const deals = [...(await loadDeals()).deals, ...((await loadSecondTierDeals())?.deals ?? [])];
+  // The same split the two list pages use.
+  const bySlug = (deals: Deal[]) => {
+    const map = new Map<string, Deal[]>();
+    for (const deal of deals) map.set(deal.product_slug, [...(map.get(deal.product_slug) ?? []), deal]);
+    return map;
+  };
+  const top = bySlug((await loadDeals()).deals.filter((d) => d.discount_pct >= 50));
+  const mid = bySlug((await loadSecondTierDeals())?.deals ?? []);
   return products.map((product) => ({
     params: { slug: product.slug },
-    props: { product, deals: deals.filter((d) => d.product_slug === product.slug) },
+    props: { product, top: top.get(product.slug) ?? [], mid: mid.get(product.slug) ?? [] },
   }));
 }
 
-const { product, deals } = Astro.props;
+const { product, top, mid } = Astro.props;
 const productName = tidyCaps(displayProductName(product.name, product.slug));
 const brand = knownBrand(product.brand);
 const offers = product.variants.flatMap((v) => v.offers);
 // The product file's gallery, else the photos on its deals and offers.
 const photo =
-  [...(product.images ?? []), ...deals.map((d) => d.image_url), ...offers.map((o) => o.image_url)]
+  [...(product.images ?? []), ...[...top, ...mid].map((d) => d.image_url), ...offers.map((o) => o.image_url)]
     .map(safeImageUrl)
     .find(Boolean) ?? null;
-const variants = product.variants.filter((v) => v.offers.length > 0 || v.history.length > 0);
-const storeNames = new Map(offers.map((o) => [o.retailer_slug, o.retailer_name ?? o.retailer_slug]));
-const groupLabels = { NEW: 'New', OPEN_BOX: 'Open box', REFURB: 'Refurbished', USED: 'Used' };
+const { groups, rest } = productOptions(product, top, mid);
+// The first group holds the biggest discounts.
+const best = groups.length > 0 && hasBest(groups[0].options);
+const heading = (tier: string, count: number) => {
+  const options = `${count} ${count === 1 ? 'option' : 'options'}`;
+  if (groups.length > 1) return `${tier === 'top' ? 'Half off or more' : '30 to 49% off'}: ${options}`;
+  return groups[0].options.every((o) => o.soldOut) ? `${options}, sold out` : `${options} on sale`;
+};
 const lastObserved = offers.map((o) => o.observed_at).sort().at(-1);
+const listHref = top.length === 0 && mid.length > 0 ? `${BASE_URL}under-50/` : BASE_URL;
+const description = product.variants.some((v) => hasChart(v.history) || flatHistory(v.history))
+  ? `Price history and current prices for the ${productName}.`
+  : `Current prices and store links for the ${productName}.`;
 ---
 
-<BaseLayout title={productName} description={`Price history and current offers for the ${productName}.`}>
+<BaseLayout title={productName} description={description}>
   <div class:list={['wrap', 'product', photo && 'has-photo']}>
+    <p class="back">
+      <a href={listHref} data-back data-base={BASE_URL} data-testid="back-to-deals"><span aria-hidden="true">‹</span> Back to deals</a>
+    </p>
     {photo && (
       <div class="product-photo">
         <ProductImage src={photo} alt={productName} big={brand ?? categoryLabel(product.category)} eager={true} />
@@ -43,84 +65,26 @@ const lastObserved = offers.map((o) => o.observed_at).sort().at(-1);
       <p class="brand">{[brand, categoryLabel(product.category)].filter(Boolean).join(' · ')}</p>
       <h1>{productName}</h1>
 
-      {variants.map((variant) => {
-        // Price, was and percent come from the deal, so they match the card.
-        const deal = deals.find((d) => d.variant_pub_id === variant.variant_pub_id);
-        const reference = deal?.reference?.cents ?? deal?.claimed_reference?.cents;
-        const price = deal ? (deal.landed_price_cents ?? deal.price_cents) : null;
-        const headingId = `variant-${variant.variant_pub_id}`;
-        return (
-          <section class="variant" aria-labelledby={headingId}>
-            <h2 id={headingId}>{variantName(variant.label) || 'Standard option'}</h2>
-            {deal && price !== null && (
-              <>
-                <p class="price">
-                  <span class="now">{formatCents(price)}</span>
-                  {reference && reference > price && <s class="was"><span class="sr-only">was </span>{formatCents(reference)}</s>}
-                  <span class:list={['off', deal.discount_pct < 50 && 'quiet']}>{Math.floor(deal.discount_pct)}% off</span>
-                </p>
-                <p class="basis">{discountReferenceCaption(deal)}</p>
-              </>
-            )}
+      {groups.map((group, g) => (
+        <section aria-labelledby={`deals-${group.tier}`}>
+          <h2 class="group" id={`deals-${group.tier}`}>{heading(group.tier, group.count)}</h2>
+          {group.options.map((option, i) => (
+            <ProductOption option={option} productName={productName} scope={group.tier} best={best && g === 0 && i === 0} />
+          ))}
+        </section>
+      ))}
 
-            <ul class="offers" data-testid="variant-offers">
-              {variant.offers.map((offer) => {
-                const url = safeRetailerUrl(offer.url, offer.retailer_slug);
-                const store = offer.retailer_name ?? offer.retailer_slug;
-                return (
-                  <li>
-                    <div>
-                      <strong>{store}</strong>
-                      <span class="basis">
-                        {[
-                          conditionLabel(offer.condition),
-                          offer.availability === 'STORE_ONLY' ? 'In store only' : offer.availability === 'OUT_OF_STOCK' ? 'Sold out' : '',
-                        ].filter(Boolean).join(' · ')}
-                      </span>
-                    </div>
-                    <span class="offer-price">{formatCents(offer.price_cents)}</span>
-                    {url ? (
-                      <a class="btn primary" href={url} target="_blank" rel="noopener noreferrer" data-testid="offer-outbound-link">
-                        View at {store}<span class="sr-only">: {productName} (opens in a new tab)</span>
-                      </a>
-                    ) : (
-                      <span class="basis" data-testid="offer-outbound-link-unavailable">Link unavailable</span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-
-            {variant.history.length >= 2 && <PriceSparkline history={variant.history} />}
-            {variant.history.length > 0 && (
-              <details>
-                <summary>Price history, last 90 days</summary>
-                <div class="table-scroll" tabindex="0" role="region" aria-label={`Price history table for ${variant.label}`}>
-                  <table>
-                    <thead>
-                      <tr><th scope="col">Date</th><th scope="col">Store</th><th scope="col">Condition</th><th scope="col">Price</th></tr>
-                    </thead>
-                    <tbody>
-                      {variant.history.map((point) => (
-                        <tr>
-                          <td>{point.date}</td>
-                          <td>{storeNames.get(point.retailer_slug) ?? point.retailer_slug}</td>
-                          <td>{groupLabels[point.condition_group]}</td>
-                          <td>{formatCents(point.price_cents)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </details>
-            )}
-          </section>
-        );
-      })}
+      {rest.length > 0 && (
+        <details class="others" open={groups.length === 0} data-testid="other-options">
+          <summary>Other sizes and colours ({rest.length})</summary>
+          {rest.map((option) => <ProductOption option={option} productName={productName} scope="rest" />)}
+        </details>
+      )}
 
       <p class="basis">
         {lastObserved && `Prices last observed ${formatAbsoluteTime(lastObserved)}. `}We link directly to each store, with no affiliate tags.
       </p>
     </div>
   </div>
+  <script is:inline src={`${BASE_URL}scripts/back.js`} defer></script>
 </BaseLayout>

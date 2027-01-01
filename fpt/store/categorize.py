@@ -11,15 +11,23 @@ from __future__ import annotations
 
 from typing import Iterable, Mapping
 
+from fpt.core import store_type
 from fpt.core.classify import APPAREL, OTHER, classify
 from fpt.store.bulk import rows_param
+from fpt.store.slug import slugify
+
+
+def category_of(name: str | None, meta: Mapping, url: str | None) -> str | None:
+    """The store's product type (or what stands in for it) and the name."""
+    kind = (meta.get("_shopify_product_type") or meta.get("_store_type")
+            or store_type.from_url(url))
+    return classify(name, kind) or ("hard_bait" if meta.get("_store_lure") else None)
 
 
 def category_for(listing, hint: str) -> str:
-    """The product type and name decide; the crawl page's hint only fills in
-    when neither says anything."""
+    """The crawl page's hint only fills in when the listing says nothing."""
     name = listing.product_name or listing.title_raw
-    return classify(name, listing.meta_raw.get("_shopify_product_type")) or hint
+    return category_of(name, listing.meta_raw, listing.url) or hint
 
 
 def should_change(stored: str, new: str) -> bool:
@@ -61,6 +69,47 @@ def stored_products(cur, keys: Iterable[tuple[int, str, str]]) -> dict[tuple, in
         if held:
             found[key] = held.get(key[1]) or min(held.values())
     return found
+
+
+def fill_brands(cur, wanted: Iterable[tuple[int, str | None]]) -> None:
+    """`wanted`: (variant_id, brand a listing of it named). A product stored as
+    'Unknown' takes it. The slug stays; a model_key another product of that
+    brand holds gets this one's id as a suffix, as in `set_category`."""
+    named = [
+        {"variant_id": variant_id, "name": name.strip(),
+         "name_key": slugify(name).replace("-", "_")}
+        for variant_id, name in wanted
+        if name and name.strip() and name.strip().lower() != "unknown"
+    ]
+    if not named:
+        return
+    cur.execute(
+        """
+        SELECT DISTINCT ON (p.id) p.id, r.name, r.name_key
+        FROM jsonb_to_recordset(%s::jsonb) AS r(variant_id bigint, name text, name_key text)
+        JOIN product_variants pv ON pv.id = r.variant_id
+        JOIN products p ON p.id = pv.product_id
+        JOIN brands b ON b.id = p.brand_id AND b.name_key = 'unknown'
+        """,
+        (rows_param(named),),
+    )
+    for product_id, name, name_key in cur.fetchall():  # once per product, ever
+        cur.execute(
+            "INSERT INTO brands (name, name_key) VALUES (%s, %s) "
+            "ON CONFLICT (name_key) DO UPDATE SET name = brands.name RETURNING id",
+            (name, name_key),
+        )
+        cur.execute(
+            """
+            UPDATE products p SET brand_id = %(brand)s,
+              model_key = CASE WHEN EXISTS (
+                  SELECT 1 FROM products q WHERE q.id <> p.id AND q.brand_id = %(brand)s
+                    AND q.category = p.category AND q.model_key = p.model_key
+                ) THEN p.model_key || '-p' || p.id ELSE p.model_key END
+            WHERE p.id = %(id)s
+            """,
+            {"brand": cur.fetchone()[0], "id": product_id},
+        )
 
 
 def set_category(cur, product_id: int, category: str) -> None:

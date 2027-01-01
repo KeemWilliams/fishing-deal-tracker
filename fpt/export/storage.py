@@ -78,6 +78,10 @@ class LocalStorage:
         latest_dir = self.base_dir / "latest"
         for rel_path, data in _order_meta_last(files):
             self._write_atomic(latest_dir / rel_path, data)
+        # After the new meta.json: product files no deal points to any more.
+        for path in (latest_dir / "products").glob("*.json"):
+            if f"products/{path.name}" not in files:
+                path.unlink()
 
     def read_latest(self, rel_path: str) -> bytes | None:
         path = self.base_dir / "latest" / rel_path
@@ -156,6 +160,15 @@ class S3Storage:
                 ContentType=self._content_type(rel_path),
                 CacheControl="no-cache" if rel_path == "meta.json" else "public, max-age=300",
             )
+        # After the new meta.json: product files no deal points to any more.
+        prefix = self._key("latest", "products") + "/"
+        pages = self._client.get_paginator("list_objects_v2").paginate(
+            Bucket=self.bucket, Prefix=prefix
+        )
+        for page in pages:
+            for item in page.get("Contents", []):
+                if f"products/{item['Key'][len(prefix):]}" not in files:
+                    self._client.delete_object(Bucket=self.bucket, Key=item["Key"])
 
     def read_latest(self, rel_path: str) -> bytes | None:
         try:

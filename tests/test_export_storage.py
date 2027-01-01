@@ -64,6 +64,14 @@ class TestLocalStorage:
 
         assert write_order[-1] == "meta.json"
 
+    def test_promote_removes_product_files_that_are_gone(self, tmp_path):
+        storage = LocalStorage(tmp_path)
+        storage.promote("v1", {**_files(), "products/old.json": b"{}"})
+        storage.promote("v2", _files())
+
+        assert sorted(p.name for p in (tmp_path / "latest" / "products").iterdir()) == ["test-rod.json"]
+        assert (tmp_path / "latest" / "deals.json").exists()
+
     def test_read_latest_returns_none_when_missing(self, tmp_path):
         storage = LocalStorage(tmp_path)
         assert storage.read_latest("meta.json") is None
@@ -125,6 +133,14 @@ class TestS3StorageWithMoto:
         storage.promote("2026-09-12T00:00:00Z-abcd", files)
         assert storage.read_latest("meta.json") == files["meta.json"]
         assert storage.read_latest("products/test-rod.json") == files["products/test-rod.json"]
+
+    def test_promote_removes_product_files_that_are_gone(self):
+        storage = self._make_storage()
+        storage.promote("v1", {**_files(), "products/old.json": b"{}"})
+        storage.promote("v2", _files())
+
+        assert storage.read_latest("products/old.json") is None
+        assert storage.read_latest("products/test-rod.json") is not None
 
     def test_build_storage_from_env_s3(self):
         import boto3

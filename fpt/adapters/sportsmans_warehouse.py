@@ -62,7 +62,12 @@ from urllib.parse import urljoin
 
 from scrapling.parser import Selector
 
-from fpt.adapters._shared import is_blocked, load_allowed_hosts, sanitize_offer_url
+from fpt.adapters._shared import (
+    is_blocked,
+    load_allowed_hosts,
+    sanitize_image_url,
+    sanitize_offer_url,
+)
 from fpt.core.models import (
     AdapterCapabilities,
     ClaimedReferenceKind,
@@ -114,6 +119,17 @@ def _price_and_range(text: str) -> tuple[int | None, bool]:
     is_range = "-" in text
     first_segment = text.split("-", 1)[0]
     return parse_price_cents(first_segment), is_range
+
+
+def _image_url(cell) -> str | None:
+    """The row's product photo. `/_ui/` holds the theme's own icons and
+    placeholders, never a photo of a product."""
+    url = sanitize_image_url(
+        cell.css("img.js-primary-image::attr(src)").get(),
+        base_url=BASE_URL,
+        allowed_hosts=ALLOWED_HOSTS,
+    )
+    return None if url is None or "/_ui/" in url else url
 
 
 class SportsmansWarehouseAdapter:
@@ -231,6 +247,8 @@ class SportsmansWarehouseAdapter:
                     claimed_reference_kind=claimed_kind,
                     condition_hint=None,
                     category_hint=category_hint,
+                    image_url=_image_url(cell),
+                    brand_raw=(cell.css("a.name::attr(data-brand)").get() or "").strip() or None,
                 )
             )
 

@@ -1,0 +1,97 @@
+---
+// One size or colour: its price, and where to buy it.
+import PriceSparkline from './PriceSparkline.astro';
+import { variantName } from '../lib/cards';
+import { conditionLabel, discountReferenceCaption, formatCents, formatDay } from '../lib/format';
+import { flatHistory, hasChart, type Option } from '../lib/product';
+import { safeRetailerUrl } from '../lib/safe-url';
+
+interface Props {
+  option: Option;
+  productName: string;
+  /** Makes heading ids unique when one variant is on both lists. */
+  scope: string;
+  best?: boolean;
+}
+
+const { option, productName, scope, best = false } = Astro.props;
+const { deal, offers, history, soldOut } = option;
+const label = variantName(option.label) || 'Standard option';
+const price = deal ? (deal.landed_price_cents ?? deal.price_cents) : null;
+const reference = deal?.reference?.cents ?? deal?.claimed_reference?.cents;
+const flat = flatHistory(history);
+const headingId = `variant-${scope}-${option.id}`;
+const groupLabels = { NEW: 'New', OPEN_BOX: 'Open box', REFURB: 'Refurbished', USED: 'Used' };
+const storeNames = new Map(offers.map((o) => [o.retailer_slug, o.retailer_name ?? o.retailer_slug]));
+---
+
+<article class:list={['variant', best && 'best', soldOut && 'sold-out']} aria-labelledby={headingId} data-testid="variant">
+  {best && <p class="tag">Best deal</p>}
+  <h3 id={headingId}>{label}</h3>
+  {soldOut && <p class="sold-note">Sold out</p>}
+  {deal && price !== null && (
+    <>
+      <p class="price">
+        <span class="now">{formatCents(price)}</span>
+        {reference && reference > price && <s class="was"><span class="sr-only">was </span>{formatCents(reference)}</s>}
+        <span class:list={['off', deal.discount_pct < 50 && 'quiet']}>{Math.floor(deal.discount_pct)}% off</span>
+      </p>
+      <p class="basis">{discountReferenceCaption(deal)}</p>
+    </>
+  )}
+
+  <ul class="offers" data-testid="variant-offers">
+    {offers.map((offer, i) => {
+      const url = safeRetailerUrl(offer.url, offer.retailer_slug);
+      const store = offer.retailer_name ?? offer.retailer_slug;
+      const gone = offer.availability === 'OUT_OF_STOCK';
+      return (
+        <li>
+          <div>
+            <strong>{store}</strong>
+            <span class="basis">
+              {[conditionLabel(offer.condition), offer.availability === 'STORE_ONLY' ? 'In store only' : gone ? 'Sold out' : '']
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          </div>
+          <span class="offer-price">{formatCents(offer.price_cents)}</span>
+          {gone ? (
+            <span class="unavailable" data-testid="offer-sold-out">Not available</span>
+          ) : url ? (
+            <a class:list={['btn', deal && i === 0 && 'primary']} href={url} target="_blank" rel="noopener noreferrer" data-testid="offer-outbound-link">
+              View at {store}<span class="sr-only">: {productName}, {label} (opens in a new tab)</span>
+            </a>
+          ) : (
+            <span class="basis" data-testid="offer-outbound-link-unavailable">Link unavailable</span>
+          )}
+        </li>
+      );
+    })}
+  </ul>
+
+  {hasChart(history) && <PriceSparkline history={history} />}
+  {flat && <p class="basis flat">{`${flat.mixed ? 'Lowest price we saw was ' : ''}${formatCents(flat.cents)} every time we checked since ${formatDay(flat.since)}.`}</p>}
+  {history.length > 0 && (
+    <details>
+      <summary>Price history, last 90 days</summary>
+      <div class="table-scroll" tabindex="0" role="region" aria-label={`Price history table for ${label}`}>
+        <table>
+          <thead>
+            <tr><th scope="col">Date</th><th scope="col">Store</th><th scope="col">Condition</th><th scope="col">Price</th></tr>
+          </thead>
+          <tbody>
+            {history.map((point) => (
+              <tr>
+                <td>{point.date}</td>
+                <td>{storeNames.get(point.retailer_slug) ?? point.retailer_slug}</td>
+                <td>{groupLabels[point.condition_group]}</td>
+                <td>{formatCents(point.price_cents)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  )}
+</article>

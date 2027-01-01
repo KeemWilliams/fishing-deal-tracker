@@ -294,3 +294,28 @@ class TestBuildProduct:
         validate_product(product)
         assert product["variants"][0]["offers"][0]["seller_type"] == "FIRST_PARTY"
         assert product["variants"][0]["history"][0]["date"] == "2026-09-01"
+
+
+def test_product_validation_reads_the_store_config_once(monkeypatch):
+    # One read per URL made a 440-product export take two minutes.
+    from fpt.export import validate
+
+    reads: list[str] = []
+
+    def load(slug):
+        reads.append(slug)
+        return frozenset({"example.com"})
+
+    monkeypatch.setattr(validate, "load_allowed_hosts", load)
+    offer = {
+        "retailer_slug": "counted_store", "url": "https://example.com/p", "condition": "NEW",
+        "seller_name": "s", "seller_type": "FIRST_PARTY", "price_cents": 1,
+        "shipping_cents": None, "availability": "IN_STOCK", "on_clearance": False,
+        "observed_at": "2026-12-31T00:00:00Z",
+    }
+    variant = {"variant_pub_id": "v", "label": "l", "attributes": {}, "history": [],
+               "offers": [offer] * 5}
+    validate.validate_product(
+        {"slug": "p", "name": "n", "brand": "b", "category": "rod", "variants": [variant]})
+
+    assert reads == ["counted_store"]

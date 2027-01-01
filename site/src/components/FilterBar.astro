@@ -5,9 +5,11 @@ import type { Tier } from '../lib/cards';
 interface Props {
   tier: Tier;
   stores: { slug: string; name: string; count: number }[];
+  /** A checkbox that would match nothing is not offered. */
+  show: { verified: boolean; sold: boolean };
 }
 
-const { tier, stores } = Astro.props;
+const { tier, stores, show } = Astro.props;
 const minimums =
   tier === 'top'
     ? [
@@ -34,11 +36,13 @@ const minimums =
     <label><input type="radio" name="max" value="25" /> Under $25</label>
     <label><input type="radio" name="max" value="100" /> Under $100</label>
   </fieldset>
-  <fieldset>
-    <legend>Show</legend>
-    <label><input type="checkbox" name="verified" value="1" /> Checked price history only</label>
-    <label><input type="checkbox" name="sold" value="1" /> Include sold out</label>
-  </fieldset>
+  {(show.verified || show.sold) && (
+    <fieldset>
+      <legend>Show</legend>
+      {show.verified && <label><input type="checkbox" name="verified" value="1" /> Checked price history only</label>}
+      {show.sold && <label><input type="checkbox" name="sold" value="1" /> Include sold out</label>}
+    </fieldset>
+  )}
   <fieldset>
     <legend>Stores</legend>
     <div>
@@ -47,7 +51,7 @@ const minimums =
     </div>
     <div class="stores">
       {stores.map((store) => (
-        <label class="store">
+        <label class="store" data-none={store.count === 0 ? '' : undefined} hidden={store.count === 0}>
           <input type="checkbox" name="store" value={store.slug} />
           <span>{store.name}</span>
           <span class="n">{store.count}</span>

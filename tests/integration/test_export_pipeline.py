@@ -43,7 +43,7 @@ def _uid() -> str:
 
 
 def _seed_deal_scenario(db):
-    """Seeds one product/variant on the tackle_warehouse retailer (already
+    """Seeds one product/variant on the fishingonline retailer (already
     present from migration 012_seed_retailers) with three ACTIVE deals --
     one per lane -- plus one CANDIDATE deal that must never be exported.
     All names/slugs are uuid-suffixed so this is collision-safe against
@@ -55,11 +55,11 @@ def _seed_deal_scenario(db):
     uid = _uid()
     now = datetime.now(timezone.utc)
 
-    retailer_id = get_retailer_id(cur, "tackle_warehouse")
+    retailer_id = get_retailer_id(cur, "fishingonline")
     brand_id = seed_brand(cur, f"ExportTestBrand-{uid}")
     seller_id = seed_seller(
         cur, retailer_id=retailer_id, seller_key=f"export_seller_{uid}", seller_type="FIRST_PARTY",
-        name="Tackle Warehouse",
+        name="Fishing Online",
     )
     product_slug = f"export-test-rod-{uid}"
     _, variant_id = seed_product_variant(
@@ -73,11 +73,11 @@ def _seed_deal_scenario(db):
     )
     crawl_task_id = seed_crawl_task(
         cur, retailer_id=retailer_id, kind="CONFIRM", page_type="PRODUCT",
-        url=f"https://www.tacklewarehouse.com/{uid}", dedupe_key=f"dedupe-{uid}",
+        url=f"https://www.fishingonline.com/{uid}", dedupe_key=f"dedupe-{uid}",
     )
 
     # No harness helper exists for fetch_log/tick_runs -- seeded directly so
-    # tackle_warehouse reads as recently-fetched (not stale) for the
+    # fishingonline reads as recently-fetched (not stale) for the
     # integrity-gate tests below. Without this, meta.build_retailer_meta
     # would see last_successful_fetch_at = NULL for every retailer in a
     # fresh database and the "all retailers stale" gate would always fire.
@@ -101,7 +101,7 @@ def _seed_deal_scenario(db):
             cur,
             retailer_id=retailer_id,
             retailer_sku=f"sku-{uuid.uuid4().hex[:8]}",
-            url=f"https://www.tacklewarehouse.com/deal/{uid}",
+            url=f"https://www.fishingonline.com/deal/{uid}",
             title_raw="Export Test Rod",
             variant_label_raw="7'6\" Medium",
             attributes_raw={},
@@ -154,7 +154,7 @@ def _seed_deal_scenario(db):
     # ACTIVE deals above.
     candidate_listing_id = seed_listing(
         cur, retailer_id=retailer_id, retailer_sku=f"sku-{uuid.uuid4().hex[:8]}",
-        url=f"https://www.tacklewarehouse.com/candidate/{uid}", title_raw="Export Test Rod",
+        url=f"https://www.fishingonline.com/candidate/{uid}", title_raw="Export Test Rod",
         variant_label_raw="7'6\" Medium", attributes_raw={}, attributes_norm={}, gtin14=[],
         unit_count=None, variant_id=variant_id, variant_key_observed=f"vk-{uid}", match_status="manual",
     )
@@ -175,14 +175,6 @@ def _seed_deal_scenario(db):
     )
     cur.execute("SELECT pub_id FROM deals WHERE id = %s", (candidate_deal_id,))
     candidate_pub_id = cur.fetchone()[0]
-
-    # offer_daily_price is a materialized view (009_views.up.sql) that
-    # product history is read from. Use a plain (non-CONCURRENT) refresh --
-    # REFRESH ... CONCURRENTLY cannot run inside a transaction block, and
-    # this whole test runs inside one (the `db` fixture's rollback-at-
-    # teardown transaction). The plain form is fine here: it just re-runs
-    # the view's defining query, which sees this transaction's own writes.
-    cur.execute("REFRESH MATERIALIZED VIEW offer_daily_price;")
 
     return {
         "product_slug": product_slug,
@@ -315,7 +307,7 @@ class TestStalenessGateReadsCrawlTasksNotOnlyFetchLog:
     def test_recent_crawl_task_with_no_fetch_log_row_is_not_stale(self, db):
         uid = _uid()
         cur = db.cursor()
-        retailer_id = get_retailer_id(cur, "tackle_warehouse")
+        retailer_id = get_retailer_id(cur, "fishingonline")
         now = datetime.now(timezone.utc)
 
         # Deliberately NO fetch_log/tick_runs row -- only a crawl_tasks row,
@@ -325,16 +317,16 @@ class TestStalenessGateReadsCrawlTasksNotOnlyFetchLog:
             INSERT INTO crawl_tasks (retailer_id, kind, priority, page_type, url, dedupe_key, status, outcome, finished_at)
             VALUES (%s, 'DISCOVERY', 30, 'CLEARANCE_LISTING', %s, %s, 'DONE', 'OK', %s)
             """,
-            (retailer_id, f"https://www.tacklewarehouse.com/staleness-test/{uid}", f"staleness-test-{uid}", now),
+            (retailer_id, f"https://www.fishingonline.com/staleness-test/{uid}", f"staleness-test-{uid}", now),
         )
 
         rows = queries.fetch_retailer_rows(db)
-        row = next(r for r in rows if r["slug"] == "tackle_warehouse")
+        row = next(r for r in rows if r["slug"] == "fishingonline")
         assert row["last_successful_fetch_at"] is not None
         assert (now - row["last_successful_fetch_at"]).total_seconds() < 60
 
         meta, _, _ = build_export_documents(db, generated_at=now)
-        retailer_meta = next(r for r in meta["retailers"] if r["slug"] == "tackle_warehouse")
+        retailer_meta = next(r for r in meta["retailers"] if r["slug"] == "fishingonline")
         assert retailer_meta["stale"] is False
         assert retailer_meta["health"] != "DEGRADED" or retailer_meta.get("stale") is False
 
@@ -343,7 +335,7 @@ class TestStalenessGateReadsCrawlTasksNotOnlyFetchLog:
         never be mistaken for a successful fetch."""
         uid = _uid()
         cur = db.cursor()
-        retailer_id = get_retailer_id(cur, "academy")
+        retailer_id = get_retailer_id(cur, "rodlocker")
         now = datetime.now(timezone.utc)
 
         cur.execute(
@@ -351,11 +343,11 @@ class TestStalenessGateReadsCrawlTasksNotOnlyFetchLog:
             INSERT INTO crawl_tasks (retailer_id, kind, priority, page_type, url, dedupe_key, status, outcome, finished_at)
             VALUES (%s, 'DISCOVERY', 30, 'CLEARANCE_LISTING', %s, %s, 'DONE', 'BLOCKED', %s)
             """,
-            (retailer_id, f"https://www.academy.com/staleness-test/{uid}", f"staleness-test-blocked-{uid}", now),
+            (retailer_id, f"https://rodlocker.com/staleness-test/{uid}", f"staleness-test-blocked-{uid}", now),
         )
 
         rows = queries.fetch_retailer_rows(db)
-        row = next(r for r in rows if r["slug"] == "academy")
+        row = next(r for r in rows if r["slug"] == "rodlocker")
         assert row["last_successful_fetch_at"] is None
 
     def test_dry_run_writes_nothing(self, db, tmp_path):

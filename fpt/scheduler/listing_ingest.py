@@ -135,7 +135,7 @@ def _build_synthetic_listing(item: DiscoveredItem, *, page_type: PageType) -> Pa
         retailer_product_code=item.retailer_product_code,
         url=item.product_url,
         title_raw=item.title_raw,
-        brand_raw=None,
+        brand_raw=item.brand_raw,
         model_raw=None,
         variant_label_raw="",
         attributes_raw={},
@@ -143,6 +143,7 @@ def _build_synthetic_listing(item: DiscoveredItem, *, page_type: PageType) -> Pa
         mpn_raw=None,
         offers=[offer],
         source="html_text",
+        meta_raw={"_image_url": item.image_url} if item.image_url else {},
     )
 
 

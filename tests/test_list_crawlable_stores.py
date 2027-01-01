@@ -35,7 +35,7 @@ def test_lists_every_enabled_store_in_the_real_config(capsys):
     enabled_lines = re.findall(r"(?m)^ {4}enabled: true\b", CONFIG.read_text(encoding="utf-8"))
 
     code, out, _ = _emit(capsys)
-    slugs = json.loads(out)
+    slugs = [slug for leg in json.loads(out) for slug in leg["stores"].split(",")]
 
     assert code == 0
     assert len(slugs) == len(enabled_lines) > 0
@@ -68,7 +68,8 @@ retailers:
 
     code, out, _ = _emit(capsys)
 
-    assert (code, out) == (0, '["zulu","alpha"]\n')
+    assert code == 0
+    assert [leg["stores"] for leg in json.loads(out)] == ["zulu", "alpha"]
 
 
 @pytest.mark.parametrize(

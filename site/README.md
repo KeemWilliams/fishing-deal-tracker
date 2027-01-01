@@ -12,7 +12,8 @@ Design reference: `knowledge/architecture/fishing-price-tracker-mvp-architecture
 - Astro (static output)
 - Tailwind CSS v4
 - No client-side framework. Every card is rendered at build time; `public/scripts/list.js` searches,
-  filters, sorts and pages them, `images.js` handles broken photos and `feed-status.js` watches for a
+  filters, sorts and pages them (the matching and wording are pure functions in `list-logic.js`,
+  which vitest runs directly), `back.js` returns a product page to the list it came from, `images.js` handles broken photos and `feed-status.js` watches for a
   stale feed.
 
 ## Running locally
@@ -39,8 +40,8 @@ Set `PUBLIC_FEED_BASE_URL` (see `.env.example`) to the base URL the export job p
 - `products/<slug>.json` — per-product variant/offer/history detail, used by `/p/<slug>/`
 
 The CSP allows `connect-src 'self'` only, so that base URL must be on the site's own origin (the
-Pages workflow uses `/fishing-deal-tracker/feed`). Photos load only from the hosts in `IMAGE_HOSTS`
-(`src/lib/safe-url.ts`); add a new store's host there. The sample feed's `picsum.photos` images are
+Pages workflow uses `/fishing-deal-tracker/feed`). Photos load only from the enabled stores' `allowed_hosts` in `../config/retailers.yaml` and
+`cdn.shopify.com` (`IMAGE_HOSTS` in `src/lib/safe-url.ts`, read at build time). The sample feed's `picsum.photos` images are
 not listed, so local dev shows the text plates.
 
 `src/lib/types.ts` mirrors `export.schema.json` and `src/lib/feed.ts` checks `schema_version` at

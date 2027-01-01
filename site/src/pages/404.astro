@@ -1,0 +1,16 @@
+---
+// GitHub Pages serves this at any depth, so every link carries the base path.
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { BASE_URL } from '../lib/site-config';
+---
+
+<BaseLayout title="Page not found" description="This page is not here. The deal may have ended.">
+  <div class="wrap missing">
+    <div class="empty">
+      <h1>This deal may have ended</h1>
+      <p>The page you asked for is not here. Deals come and go as stores change their prices.</p>
+      <a class="btn primary" href={BASE_URL} data-testid="current-deals">See current deals</a>
+      <p class="cross"><a href={`${BASE_URL}under-50/`}>Or see 30 to 49% off</a></p>
+    </div>
+  </div>
+</BaseLayout>

@@ -13,21 +13,13 @@ product_variant row either way ("the offer is still tracked", architecture
 from __future__ import annotations
 
 import json
-import re
 import secrets
 from typing import Sequence
 
 import psycopg
 
 from fpt.store.categorize import stored_products
-
-_SLUG_RE = re.compile(r"[^a-z0-9]+")
-
-
-def slugify(text: str) -> str:
-    slug = _SLUG_RE.sub("-", text.strip().lower()).strip("-")
-    return slug or "item"
-
+from fpt.store.slug import product_slug, slugify
 
 def get_or_create_brand(cur, name: str | None) -> int:
     """Brand is required (products.brand_id NOT NULL); an unknown/missing
@@ -101,7 +93,7 @@ def get_or_create_product(
     held = stored_products(cur, [key]).get(key)  # whatever its category is now
     if held is not None:
         return held
-    slug = slugify(f"{name}-{model_key}")
+    slug = product_slug(name, model_key)
     for attempt in range(5):
         candidate_slug = slug if attempt == 0 else f"{slug}-{secrets.token_hex(3)}"
         cur.execute("SAVEPOINT before_product_insert")

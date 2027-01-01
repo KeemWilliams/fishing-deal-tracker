@@ -23,8 +23,7 @@ Design (kept intentionally small — this is not a migration framework):
   repo for manual/emergency rollback and are never run by this script.
 - DATABASE_URL is read from the environment and is NEVER written to
   stdout/stderr, logs, or exceptions raised by this module. On connection
-  failure, psycopg's own exception text is what surfaces; it does not
-  include the DSN in a way this script echoes back.
+  failure only the exception type is printed.
 """
 
 from __future__ import annotations
@@ -137,8 +136,16 @@ def run(
         print("psycopg is not installed", file=sys.stderr)
         return 1
 
+    # libpq quotes parts of a malformed DATABASE_URL, password included, and
+    # this runs in a public job log: only the type of a connect error is shown.
     try:
-        with psycopg.connect(database_url) as conn:
+        connection = psycopg.connect(database_url, connect_timeout=10)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Migration run failed: DATABASE_UNAVAILABLE: {type(exc).__name__}", file=sys.stderr)
+        return 1
+
+    try:
+        with connection as conn:
             ensure_tracking_table(conn)
             done = applied_versions(conn)
             pending = [(v, p) for v, p in migrations if v not in done]
@@ -166,9 +173,8 @@ def run(
         print(f"Migration error: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - deliberately broad; see module docstring
-        # str(exc) here is psycopg/postgres's own error text, not something
-        # this script constructs from the DSN -- DATABASE_URL itself is
-        # never interpolated into any message this script prints.
+        # The connection is already open, so this is the server's complaint
+        # about the SQL and holds no part of DATABASE_URL.
         print(f"Migration run failed: {exc}", file=sys.stderr)
         return 1
 

@@ -70,6 +70,7 @@ def upsert_listing(
         ON CONFLICT (retailer_id, retailer_sku) DO UPDATE SET
             url = EXCLUDED.url,
             title_raw = EXCLUDED.title_raw,
+            brand_raw = COALESCE(EXCLUDED.brand_raw, listings.brand_raw),
             variant_label_raw = EXCLUDED.variant_label_raw,
             attributes_raw = EXCLUDED.attributes_raw,
             attributes_norm = EXCLUDED.attributes_norm,
@@ -101,7 +102,9 @@ def upsert_listing(
             unit_count,
             variant_id,
             match_status,
-            _https_or_none(attributes_raw.get("_shopify_image_url")),
+            _https_or_none(
+                attributes_raw.get("_shopify_image_url") or attributes_raw.get("_image_url")
+            ),
         ),
     )
     return cur.fetchone()[0]

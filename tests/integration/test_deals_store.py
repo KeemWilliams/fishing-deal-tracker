@@ -29,16 +29,16 @@ def _uid() -> str:
 
 
 def _seed_reference_scenario(db, *, own_unit_count, ref_unit_count, mark_gtin_conflict=False):
-    """One 'own' NEW offer at tackle_warehouse, one candidate reference NEW
-    offer at academy, both matched to the same product_variant via GTIN
+    """One 'own' NEW offer at fishingonline, one candidate reference NEW
+    offer at penn, both matched to the same product_variant via GTIN
     (match_status='auto_gtin'). Returns (own_offer_id, own_variant_id,
     own_unit_count, own_category)."""
     cur = db.cursor()
     uid = _uid()
     now = datetime.now(timezone.utc)
 
-    tw_id = get_retailer_id(cur, "tackle_warehouse")
-    ac_id = get_retailer_id(cur, "academy")
+    tw_id = get_retailer_id(cur, "fishingonline")
+    ac_id = get_retailer_id(cur, "penn")
     brand_id = seed_brand(cur, f"H4Brand-{uid}")
     _, variant_id = seed_product_variant(
         cur, brand_id=brand_id, slug=f"h4-rod-{uid}", category="rod",
@@ -46,11 +46,11 @@ def _seed_reference_scenario(db, *, own_unit_count, ref_unit_count, mark_gtin_co
         gtin14=["00000000000001"],
     )
 
-    tw_seller = seed_seller(cur, retailer_id=tw_id, seller_key=f"tw_{uid}", seller_type="FIRST_PARTY", name="Tackle Warehouse")
-    ac_seller = seed_seller(cur, retailer_id=ac_id, seller_key=f"ac_{uid}", seller_type="FIRST_PARTY", name="Academy")
+    tw_seller = seed_seller(cur, retailer_id=tw_id, seller_key=f"tw_{uid}", seller_type="FIRST_PARTY", name="FishingOnline")
+    ac_seller = seed_seller(cur, retailer_id=ac_id, seller_key=f"ac_{uid}", seller_type="FIRST_PARTY", name="PENN")
 
     own_listing_id = seed_listing(
-        cur, retailer_id=tw_id, retailer_sku=f"own-{uid}", url=f"https://www.tacklewarehouse.com/{uid}",
+        cur, retailer_id=tw_id, retailer_sku=f"own-{uid}", url=f"https://www.fishingonline.com/{uid}",
         title_raw="Test Rod", variant_label_raw="7ft Medium", attributes_raw={}, attributes_norm={},
         gtin14=["00000000000001"], unit_count=own_unit_count, variant_id=variant_id,
         variant_key_observed=f"vk-{uid}", match_status="auto_gtin",
@@ -58,7 +58,7 @@ def _seed_reference_scenario(db, *, own_unit_count, ref_unit_count, mark_gtin_co
     own_offer_id = seed_offer(cur, listing_id=own_listing_id, seller_id=tw_seller, offer_key=f"own-offer-{uid}", condition="NEW")
 
     ref_listing_id = seed_listing(
-        cur, retailer_id=ac_id, retailer_sku=f"ref-{uid}", url=f"https://www.academy.com/p/{uid}",
+        cur, retailer_id=ac_id, retailer_sku=f"ref-{uid}", url=f"https://www.pennfishing.com/products/{uid}",
         title_raw="Test Rod", variant_label_raw="7ft Medium", attributes_raw={}, attributes_norm={},
         gtin14=["00000000000001"], unit_count=ref_unit_count, variant_id=variant_id,
         variant_key_observed=f"vk-ref-{uid}", match_status="auto_gtin",
@@ -67,7 +67,7 @@ def _seed_reference_scenario(db, *, own_unit_count, ref_unit_count, mark_gtin_co
 
     crawl_task_id = seed_crawl_task(
         cur, retailer_id=ac_id, kind="BASELINE", page_type="PRODUCT",
-        url=f"https://www.academy.com/p/{uid}", dedupe_key=f"dedupe-h4-{uid}",
+        url=f"https://www.pennfishing.com/products/{uid}", dedupe_key=f"dedupe-h4-{uid}",
     )
     insert_observation(
         cur, offer_id=ref_offer_id, crawl_task_id=crawl_task_id, task_kind="BASELINE",

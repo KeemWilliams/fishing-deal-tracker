@@ -11,8 +11,14 @@ from zoneinfo import ZoneInfo
 from fpt.adapters.base import ParsedListing
 from fpt.core.models import CONDITION_GROUP
 from fpt.store.bulk import rows_param
-from fpt.store.catalog import slugify
-from fpt.store.categorize import apply_categories, category_for, stored_products, stored_variants
+from fpt.store.slug import product_slug, slugify
+from fpt.store.categorize import (
+    apply_categories,
+    category_for,
+    fill_brands,
+    stored_products,
+    stored_variants,
+)
 from fpt.store.pipeline import PreparedListing
 
 _EASTERN = ZoneInfo("America/New_York")
@@ -102,7 +108,7 @@ def _brand_key(v: Variant) -> str:
 def _upsert_products(cur, keyed_names: dict[tuple, str]) -> dict[tuple, int]:
     """`keyed_names`: (brand_id, category, model_key) -> product name. A slug
     another product holds gets a random suffix (`get_or_create_product`)."""
-    slugs = {key: slugify(f"{name}-{key[2]}") for key, name in keyed_names.items()}
+    slugs = {key: product_slug(name, key[2]) for key, name in keyed_names.items()}
     cur.execute(
         "SELECT slug, brand_id, category, model_key FROM products WHERE slug = ANY(%s)",
         (list(slugs.values()),),
@@ -210,6 +216,7 @@ def resolve_variants(cur, retailer_id: int, variants: list[Variant], hint: str) 
         if v.prepared.gtin14:
             gtins.setdefault(v.variant_id, set()).update(v.prepared.gtin14)
     _merge_barcodes(cur, gtins)
+    fill_brands(cur, [(v.variant_id, v.prepared.brand_display) for v in variants])
     categories = apply_categories(cur, [(v.variant_id, v.category) for v in variants])
     for v in variants:
         v.category = categories[v.variant_id]
@@ -252,6 +259,7 @@ def upsert_listings(cur, retailer_id: int, variants: list[Variant]) -> None:
           variant_id bigint, match_status text, image_url text)
         ON CONFLICT (retailer_id, retailer_sku) DO UPDATE SET
           url = EXCLUDED.url, title_raw = EXCLUDED.title_raw,
+          brand_raw = COALESCE(EXCLUDED.brand_raw, listings.brand_raw),
           variant_label_raw = EXCLUDED.variant_label_raw,
           attributes_raw = EXCLUDED.attributes_raw, attributes_norm = EXCLUDED.attributes_norm,
           variant_key_observed = EXCLUDED.variant_key_observed, gtin14 = EXCLUDED.gtin14,

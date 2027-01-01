@@ -1,4 +1,4 @@
-import type { Condition, Deal } from './types';
+import type { Category, Condition, Deal } from './types';
 
 export function formatCents(cents: number | null | undefined): string {
   if (cents === null || cents === undefined) return 'Price unknown';
@@ -75,7 +75,7 @@ export function isUsedCondition(condition: Condition): boolean {
   return condition !== 'NEW';
 }
 
-const CATEGORY_LABELS: Record<string, string> = {
+const CATEGORY_LABELS: Record<Category, string> = {
   rod: 'Rods',
   reel: 'Reels',
   combo: 'Combos',
@@ -94,7 +94,34 @@ const CATEGORY_LABELS: Record<string, string> = {
 };
 
 export function categoryLabel(category: string): string {
-  return CATEGORY_LABELS[category] ?? category;
+  return CATEGORY_LABELS[category as Category] ?? category;
+}
+
+// Position of each filter button. A Record, so a Category left out is a type error.
+const CATEGORY_RANK: Record<Category, number> = {
+  rod: 1,
+  reel: 2,
+  combo: 3,
+  hard_bait: 4,
+  soft_bait: 5,
+  line: 6,
+  terminal: 7,
+  tackle_storage: 8,
+  tools: 9,
+  net: 10,
+  electronics: 11,
+  waders: 12,
+  kayak: 13,
+  apparel: 14,
+  other: 16,
+};
+
+// A category the feed has and this build does not know still gets a button, before "other".
+const rank = (category: Category) => CATEGORY_RANK[category] ?? 15;
+
+/** The categories that have deals, each once, in button order. */
+export function categoryButtons(present: Category[]): Category[] {
+  return Array.from(new Set(present)).sort((a, b) => rank(a) - rank(b));
 }
 
 const PLACEHOLDER_PRODUCT_NAMES = new Set(['default title', 'default', '']);
@@ -177,4 +204,24 @@ export function formatDay(isoString: string): string {
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return 'unknown date';
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+/** What today's discounts are measured against, worked out from the deals themselves. */
+export function comparisonLine(deals: Deal[]): string | null {
+  if (deals.length === 0) return null;
+  const claimed = deals.filter((d) => d.lane === 'CLAIMED' && d.claimed_reference);
+  if (claimed.length === 0) return 'Every discount shown today is measured against prices we recorded.';
+
+  const present = new Set(claimed.map((d) => d.claimed_reference!.kind));
+  const words = ([['LIST', 'list'], ['WAS', '"was"'], ['MSRP', 'MSRP']] as const)
+    .filter(([kind]) => present.has(kind))
+    .map(([, word]) => word);
+  const last = words.pop();
+  const against = `the store's own ${words.length ? `${words.join(', ')} or ` : ''}${last} price`;
+
+  if (claimed.length === deals.length) {
+    return `Every discount shown today is measured against ${against}. We have not confirmed that an item ever sold at that price.`;
+  }
+  const verb = claimed.length === 1 ? 'is' : 'are';
+  return `${claimed.length} of ${deals.length} discounts shown today ${verb} measured against ${against}. The rest are measured against prices we recorded.`;
 }

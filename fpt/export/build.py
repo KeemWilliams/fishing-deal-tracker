@@ -211,7 +211,7 @@ def _retailer_health(row: dict, *, now: datetime) -> tuple[str, bool]:
 
     if breaker_open:
         return "FAILED", True
-    if stale:
+    if stale or row.get("listing_failed"):
         return "DEGRADED", True
     if block_rate > DEGRADED_BLOCK_RATE:
         return "DEGRADED", False
@@ -366,12 +366,8 @@ def group_rows_by_variant(rows: list[dict]) -> dict[int, list[dict]]:
 
 
 def product_slugs_from_deals(deal_rows: list[dict]) -> list[str]:
-    """Products get a products/<slug>.json page only if they currently have
-    at least one ACTIVE deal -- matches the site's only off-ramp to a
-    product page (a deal card's "view details" link) and keeps
-    meta.counts.products meaningful (see sample-data: 6 products across 7
-    deals, one product with both a VERIFIED and a USED entry). Documented
-    as an implementation decision -- see HANDOFF."""
+    """Products get a products/<slug>.json file only if they have at least one
+    published deal, in either tier: each deal card links to its product page."""
     seen: dict[str, None] = {}
     for row in deal_rows:
         seen.setdefault(row["product_slug"], None)

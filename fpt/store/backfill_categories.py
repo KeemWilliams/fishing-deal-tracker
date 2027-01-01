@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from fpt.core.classify import APPAREL, OTHER, classify
-from fpt.store.categorize import set_category, should_change
+from fpt.core.classify import APPAREL, OTHER
+from fpt.store.categorize import category_of, set_category, should_change
 
 BATCH_SIZE = 200
 # What a store puts where there is no title.
@@ -26,28 +26,30 @@ class BackfillResult:
     images: int = 0
 
 
-def _listings(cur, product_ids: list[int]) -> dict[int, list[tuple[str, str | None]]]:
-    """product id -> (title, store product type) of its listings, oldest first."""
+def _listings(cur, product_ids: list[int]) -> dict[int, list[tuple[str, dict, str]]]:
+    """product id -> (title, stored attributes, url) of its listings, oldest first."""
     cur.execute(
         """
-        SELECT pv.product_id, l.title_raw, l.attributes_raw->>'_shopify_product_type'
+        SELECT pv.product_id, l.title_raw, l.attributes_raw, l.url
         FROM listings l JOIN product_variants pv ON pv.id = l.variant_id
         WHERE pv.product_id = ANY(%s) ORDER BY l.id
         """,
         (product_ids,),
     )
     found: dict[int, list] = {}
-    for product_id, title, product_type in cur.fetchall():
+    for product_id, title, meta, url in cur.fetchall():
         if (title or "").strip().lower() not in _NOT_A_NAME:
-            found.setdefault(product_id, []).append((title.strip(), product_type))
+            found.setdefault(product_id, []).append((title.strip(), meta or {}, url))
     return found
 
 
 def _target_category(name: str, listings: list, stored: str, changed_before: bool) -> str:
     # A listing that carries the store's product type says the most.
-    product_type = next((kind for _, kind in listings if kind), None)
-    title = next((t for t, kind in listings if kind == product_type), name)
-    new = classify(title, product_type)
+    title, meta, url = next(
+        (item for item in listings if item[1].get("_shopify_product_type")),
+        listings[0] if listings else (name, {}, ""),
+    )
+    new = category_of(title, meta, url)
     if new is None:
         return stored
     # What an earlier run or crawl set may be corrected; a category that came
@@ -55,6 +57,20 @@ def _target_category(name: str, listings: list, stored: str, changed_before: boo
     if changed_before and new != OTHER:
         return new
     return new if should_change(stored, new) else stored
+
+
+def _corrected(cur, product_ids: list[int]) -> set[int]:
+    """Products still in the category migration 026 set by hand. Their titles
+    often say nothing, or something else, so they are left as they are."""
+    cur.execute("SELECT to_regclass('products_before_026')")
+    if cur.fetchone()[0] is None:
+        return set()
+    cur.execute(
+        "SELECT p.id FROM products p JOIN products_before_026 b ON b.product_id = p.id "
+        "WHERE p.id = ANY(%s) AND p.category = b.moved_to",
+        (product_ids,),
+    )
+    return {row[0] for row in cur.fetchall()}
 
 
 def _batch(cur, after_id: int, result: BackfillResult) -> int | None:
@@ -66,10 +82,12 @@ def _batch(cur, after_id: int, result: BackfillResult) -> int | None:
     rows = cur.fetchall()
     if not rows:
         return None
-    listings = _listings(cur, [row[0] for row in rows])
+    ids = [row[0] for row in rows]
+    listings, corrected = _listings(cur, ids), _corrected(cur, ids)
     for product_id, name, category, is_hidden, changed_before in rows:
         held = listings.get(product_id, [])
-        target = _target_category(name, held, category, changed_before)
+        target = (category if product_id in corrected
+                  else _target_category(name, held, category, changed_before))
         if target != category:
             set_category(cur, product_id, target)
             result.recategorised += 1

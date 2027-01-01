@@ -1,3 +1,5 @@
+import retailersYaml from '../../../config/retailers.yaml?raw';
+
 // Outbound retailer link validation. The deals feed is an external export
 // (apps/fishing-price-tracker/contracts/export.schema.json) — this site
 // renders whatever it contains, so a compromised or buggy export must never
@@ -75,39 +77,27 @@ export function safeRetailerUrl(url: string, retailerSlug: string): string | nul
 // Product photo hosts. A visitor's browser requests every image URL the feed
 // holds, so an unlisted host could be used to track them: only these are
 // loaded, and the CSP img-src in BaseLayout.astro is built from the same list.
-// cdn.shopify.com is where the Shopify stores' product JSON points; the rest
-// are every `allowed_hosts` entry in config/retailers.yaml. Exact matches only,
-// no wildcards (anyone can register a *.myshopify.com name).
-export const IMAGE_HOSTS: readonly string[] = [
-  'cdn.shopify.com',
-  'www.tacklewarehouse.com',
-  'www.academy.com',
-  'www.jandh.com',
-  'www.fishusa.com',
-  'www.tackledirect.com',
-  'alltackle.com',
-  'www.fishingonline.com',
-  'discounttackle.com',
-  'rodlocker.com',
-  'basspro.com',
-  'www.basspro.com',
-  'cabelas.com',
-  'www.cabelas.com',
-  'dickssportinggoods.com',
-  'www.dickssportinggoods.com',
-  'www.abugarcia.com',
-  'www.pennfishing.com',
-  'pfluegerfishing.com',
-  'www.uglystik.com',
-  'www.berkley-fishing.com',
-  'fishshop.shimano.com',
-  'www.sportsmans.com',
-  'www.sportsmansguide.com',
-  'fishermenssource.com',
-  'www.thornebros.com',
-  'paddleva.com',
-  'mossycreekflyfishing.com',
-];
+// Read from config/retailers.yaml (inlined at build time): the `allowed_hosts`
+// of each enabled store, plus cdn.shopify.com, where the Shopify stores' product
+// JSON points. A store switched off there drops out on the next build. Exact
+// matches only, no wildcards (anyone can register a *.myshopify.com name).
+function enabledStoreHosts(yaml: string): string[] {
+  const hosts = yaml
+    .split(/^ {2}- slug: /m)
+    .slice(1)
+    .filter((block) => /^ {4}enabled: true\b/m.test(block))
+    .flatMap((block) => block.match(/^ {4}allowed_hosts: \[(.*)\]/m)?.[1].split(',') ?? [])
+    .map((host) => host.trim())
+    // It goes into a security header, so nothing but a plain host name.
+    .filter((host) => /^[a-z0-9.-]+$/.test(host));
+  // A changed file layout must stop the build, not drop every photo.
+  if (hosts.length === 0) throw new Error('No enabled store hosts found in config/retailers.yaml');
+  return hosts;
+}
+
+export const IMAGE_HOSTS: readonly string[] = Array.from(
+  new Set(['cdn.shopify.com', ...enabledStoreHosts(retailersYaml)])
+);
 
 /**
  * Returns `url` unchanged if it is an https URL on a listed image host, on the

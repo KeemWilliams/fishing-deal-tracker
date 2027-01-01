@@ -26,11 +26,14 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Iterable
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
+
+from fpt.adapters._shared import is_misleading_url
 
 MAX_REDIRECTS = 5
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 
 # RFC 1918 private ranges, RFC 6598 CGNAT, loopback, link-local, benchmarking
 # (RFC 2544), documentation ranges, and multicast/reserved space. `ipaddress`
@@ -59,6 +62,7 @@ _BLOCKED_NETWORKS = tuple(
         "::/128",
         "64:ff9b::/96",  # NAT64 well-known prefix (can carry private IPv4)
         "100::/64",  # discard-only prefix
+        "2002::/16",  # 6to4 (carries an IPv4 address, private ones included)
         "fc00::/7",  # unique local
         "fe80::/10",  # link-local
         "::ffff:0:0/96",  # IPv4-mapped IPv6 -- unwrapped below, kept as a backstop
@@ -133,6 +137,8 @@ def check_url_safety(
     resolver: Resolver | None = None,
 ) -> SafetyResult:
     resolver = resolver or default_resolver
+    if is_misleading_url(url):
+        return SafetyResult(False, "misleading_url", None)
     parsed = urlparse(url)
 
     if parsed.scheme != "https":
@@ -178,22 +184,40 @@ def fetch_safely(
     *,
     allowed_hosts: Iterable[str],
     resolver: Resolver | None = None,
+    may_fetch: Callable[[str], bool] | None = None,
 ):
     """Wraps any `Fetcher.fetch(...)` call (fpt/fetch/fetcher.py Protocol)
-    with the pre- and post-request SSRF checks (architecture review M3).
-    Raises `UnsafeUrlError` and never calls the underlying fetcher at all
-    if the REQUEST url is unsafe; raises the same if the fetch's own
-    `final_url` (after any redirects `HttpFetcher`/scrapling followed)
-    lands on a different host, a non-allowlisted host, a private IP, or a
-    different registrable domain than the request started on -- a
-    same-host redirect (e.g. `www.` to a bare apex, or an https-only
-    canonicalization) is allowed as long as it stays within the allowlist
-    and registrable domain; a redirect to an entirely different site
-    (attacker-controlled or otherwise) is not.
+    with the SSRF checks (architecture review M3).
+
+    Redirects are followed here, one at a time, so every target is checked
+    BEFORE it is requested: https, an allowed host, a public address, the same
+    registrable domain, and `may_fetch` (robots.txt). The fetcher must not
+    follow them itself; the `final_url` it reports is still checked in case one
+    did. Raises `UnsafeUrlError`, and never calls the fetcher with a URL that
+    failed. The response keeps the original request and carries the last URL
+    as `final_url`.
     """
     origin_host = require_safe_url(request.url, allowed_hosts=allowed_hosts, resolver=resolver)
-    response = fetcher.fetch(request, egress, user_agent, timeout_s)
-    final_host = require_safe_url(response.final_url, allowed_hosts=allowed_hosts, resolver=resolver)
-    if not same_registrable_domain(origin_host, final_host):
-        raise UnsafeUrlError("redirect_left_registrable_domain", response.final_url)
-    return response
+
+    def require_same_site(url: str) -> None:
+        host = require_safe_url(url, allowed_hosts=allowed_hosts, resolver=resolver)
+        if not same_registrable_domain(origin_host, host):
+            raise UnsafeUrlError("redirect_left_registrable_domain", url)
+
+    current = request
+    for _ in range(MAX_REDIRECTS + 1):
+        response = fetcher.fetch(current, egress, user_agent, timeout_s)
+        require_same_site(response.final_url)
+        headers = {str(k).lower(): v for k, v in (getattr(response, "headers", None) or {}).items()}
+        location = headers.get("location")
+        if getattr(response, "status", None) not in _REDIRECT_STATUSES or not location:
+            return response if current is request else replace(response, request=request)
+        try:
+            target = urljoin(current.url, str(location))
+        except ValueError:
+            raise UnsafeUrlError("redirect_unreadable", current.url) from None
+        require_same_site(target)
+        if may_fetch is not None and not may_fetch(target):
+            raise UnsafeUrlError("redirect_disallowed_by_robots", target)
+        current = replace(current, url=target)
+    raise UnsafeUrlError("too_many_redirects", current.url)

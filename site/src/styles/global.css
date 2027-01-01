@@ -161,11 +161,27 @@
   .empty h2 { margin-bottom: 6px; font-size: 1.25rem; font-weight: 600; }
   .empty p { margin: 0 auto 16px; color: var(--ink-2); max-width: 46ch; }
 
-  .health { margin-top: 40px; border-top: 1px solid var(--line); padding-top: 8px; }
-  .health summary { min-height: 44px; padding: 10px 0; font-weight: 600; }
-  .health ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 0 24px; }
-  .health li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 0.875rem; }
-  .health li span:last-child { color: var(--ink-2); text-align: right; }
+  .health { margin-top: 40px; border-top: 1px solid var(--line); padding-top: 20px; }
+  .health:focus { outline: none; }
+  .health h2 { font-size: 1.25rem; font-weight: 600; }
+  .health p, .store-note { color: var(--ink-2); font-size: 0.875rem; }
+  .health ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 0 24px; margin-top: 8px; }
+  /* Name and counts share a row; the status note gets the full width under them. */
+  .health li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; align-items: center; column-gap: 12px; min-height: 60px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .health li > div:first-child { display: contents; }
+  .store-name { grid-area: 1 / 1; font-size: 0.9375rem; overflow-wrap: anywhere; }
+  .health li > div:first-child .store-note { grid-area: 2 / 1 / 3 / -1; }
+  .store-links { grid-area: 1 / 2; }
+  .store-links { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; column-gap: 14px; }
+  .store-links a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; color: var(--accent); font-size: 0.875rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .store-links a:hover { text-decoration: underline; }
+
+  .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 16px; }
+  .chips ul { display: contents; }
+  .chip { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; max-width: 100%; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--control-line); padding: 6px 16px; font-size: 0.875rem; text-align: left; overflow-wrap: anywhere; }
+  .chip:hover { background: var(--surface); }
+  .chip span:first-child { min-width: 0; }
+  .chip span:last-child { font-size: 1.25rem; line-height: 1; color: var(--ink-2); }
 
   dialog#sheet { padding: 0; background: var(--surface); color: var(--ink); width: 100%; max-width: 560px; max-height: 86dvh; margin: auto auto 0; border-radius: 20px 20px 0 0; }
   dialog#sheet[open] { display: flex; flex-direction: column; animation: up 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
@@ -200,14 +216,34 @@
   .product-photo { max-width: 560px; width: 100%; }
   .product-photo .media { border-radius: 18px; }
   .product-detail { min-width: 0; }
+  .today { margin-top: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; color: var(--ink); }
+  .missing { max-width: 640px; padding-block: 48px; }
+  .missing h1 { font-size: 1.5rem; font-weight: 700; margin-bottom: 8px; }
+
+  /* Product page heading */
   .product h1 { font-size: 2rem; line-height: 1.15; letter-spacing: -0.02em; font-weight: 700; overflow-wrap: anywhere; }
-  .variant { background: var(--surface); border-radius: 18px; padding: 16px; margin-block: 16px; }
-  .variant h2 { font-size: 1.0625rem; font-weight: 600; }
+  .back a { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; color: var(--accent); }
+  .product.has-photo > .back { grid-column: 1 / -1; margin-bottom: -16px; }
+  .product h2.group { font-size: 1.25rem; font-weight: 600; margin-top: 20px; }
+  .variant { background: var(--surface); border-radius: 18px; padding: 16px; margin-block: 12px; }
+  .variant.best { border: 2px solid var(--accent); }
+  .variant h3 { font-size: 1.0625rem; font-weight: 600; overflow-wrap: anywhere; }
+  .tag { color: var(--accent); font-size: 0.8125rem; font-weight: 600; }
+  .sold-note { font-weight: 600; font-size: 0.9375rem; }
+  .sold-out .price { color: var(--ink-2); }
+  .sold-out .off { color: var(--ink-2); }
+  .others { margin-block: 16px; }
+  .others > summary { min-height: 44px; padding: 10px 0; font-weight: 600; }
+  .unavailable { color: var(--ink-2); font-size: 0.875rem; }
   .offers { margin-top: 8px; }
   .offers li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 0; border-top: 1px solid var(--line); }
   .offers li > div { display: flex; flex-direction: column; margin-right: auto; }
   .offer-price { font-weight: 700; font-variant-numeric: tabular-nums; }
-  .spark { display: block; width: 100%; max-width: 320px; height: 80px; margin-block: 8px; color: var(--ink); }
+  .chart { max-width: 320px; margin-block: 8px; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+  .chart p { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+  .chart-dates, .chart-note { color: var(--ink-2); }
+  .spark { display: block; width: 100%; height: 80px; margin-block: 2px; color: var(--ink); border-block: 1px solid var(--line); }
+  .flat { margin-top: 8px; }
   .variant summary { min-height: 44px; padding: 10px 0; font-size: 0.875rem; font-weight: 600; }
   .table-scroll { overflow-x: auto; }
   .variant table { width: 100%; text-align: left; font-size: 0.875rem; font-variant-numeric: tabular-nums; }
@@ -219,6 +255,13 @@
 
   @media (min-width: 600px) {
     .grid:not(.lite, .noimg) .card h3 { min-height: 2.6em; }
+  }
+
+  /* The category row has more buttons than a desktop width holds, and a mouse
+     cannot swipe it, so it wraps there. The padding clears the bar at its tallest, three rows. */
+  @media (min-width: 700px) {
+    html { scroll-padding-top: 168px; }
+    .cats ul { flex-wrap: wrap; }
   }
 
   @media (max-width: 999px) {

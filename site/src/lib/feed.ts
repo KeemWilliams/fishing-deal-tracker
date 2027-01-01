@@ -123,10 +123,14 @@ export async function loadSecondTierDeals(): Promise<DealsFeed | null> {
  */
 export async function loadProductPages(): Promise<Product[]> {
   // Sample mode: every bundled product. A real feed has no product index, so
-  // take the products named by a main-tier deal.
+  // take the products named by a deal in either list.
   if (!feedLocalDir()) return loadAllSampleProducts();
   const { deals } = await loadDeals();
-  const slugs = Array.from(new Set(deals.map((d) => d.product_slug)));
+  const second = (await loadSecondTierDeals())?.deals ?? [];
+  // The slug becomes a file path and a URL, so only plain names are followed.
+  const slugs = Array.from(new Set([...deals, ...second].map((d) => d.product_slug))).filter((slug) =>
+    /^[a-z0-9][a-z0-9._-]*$/i.test(slug)
+  );
   const products = await Promise.all(slugs.map((slug) => loadProduct(slug)));
   return products.filter((product): product is Product => product !== null);
 }

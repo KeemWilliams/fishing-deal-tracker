@@ -76,6 +76,7 @@ from fpt.adapters._shared import (
     parse_pack_count,
     sanitize_offer_url,
 )
+from fpt.core import store_type
 from fpt.core.models import (
     AdapterCapabilities,
     Availability,
@@ -167,6 +168,7 @@ def _variant_listings(
     product_id = product.get("id")
     product_code = str(product_id) if product_id is not None else None
     product_type = _text(product.get("product_type") or product.get("type"))
+    tags = _tags(product)
     option_names = _option_names(product)
     variants = [v for v in (product.get("variants") or []) if isinstance(v, dict)]
 
@@ -190,6 +192,8 @@ def _variant_listings(
             "_shopify_variant_id": variant_id,
             "_shopify_sku": sku,
             "_shopify_product_type": product_type,
+            "_store_type": "" if product_type else store_type.from_tags(tags),
+            "_store_lure": "1" if store_type.is_lure(tags) else "",
             "_shopify_image_url": _image_url(product, variant),
             "_shopify_single_variant": "1" if len(variants) == 1 else "",
         }
@@ -356,6 +360,14 @@ def parse_collection_products_json(
             )
         )
     return discovered
+
+
+def _tags(product: dict[str, Any]) -> list[str]:
+    """A list on the product page, one comma-separated string on some stores."""
+    raw = product.get("tags")
+    if isinstance(raw, str):
+        raw = raw.split(",")
+    return [t.strip() for t in raw if isinstance(t, str)] if isinstance(raw, list) else []
 
 
 def _option_names(product: dict[str, Any]) -> list[str]:

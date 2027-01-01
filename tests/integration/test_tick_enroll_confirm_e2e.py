@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 import fpt.cli as cli_module
+from fpt.core import store_config
 from fpt.core.models import FetchResponse
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "tackle_warehouse"
@@ -220,6 +221,8 @@ def tw_only(db, monkeypatch):
     (and therefore every DB write `run_tick` makes) onto the test's own
     rolled-back `db` connection -- see `_SharedConnectionCtx`."""
     monkeypatch.setattr(cli_module, "_enabled_retailers", lambda: [_tw_retailer_cfg()])
+    # The export reads the same config; this run treats the store as enabled.
+    monkeypatch.setattr(store_config, "enabled_stores", lambda: [_tw_retailer_cfg()])
     monkeypatch.setattr(
         cli_module,
         "_discovery_pages_for",

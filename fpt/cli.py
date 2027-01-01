@@ -25,12 +25,12 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlparse
 
 import yaml
 
 from fpt.adapters.registry import get_adapter, registered_slugs
 from fpt.core.models import PageType
+from fpt.crawl_order import RefusalRecorder, classify, crawl_stores, results_by_name
 from fpt.db import DatabaseUnavailable, connect, enable_incremental_commits, table_exists
 from fpt.deals.expiry_config import load_expiry_config
 from fpt.export.runner import run_export
@@ -51,6 +51,7 @@ from fpt.scheduler.queue import drain_retailer_queue
 from fpt.scheduler.run_clock import RunClock
 from fpt.store.backfill_categories import backfill
 from fpt.store.deals import sweep_deals
+from fpt.store.observations import get_or_create_crawl_task
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 _NOT_SEEDED_WARNING = "retailer not seeded in DB (see db/migrations/012); persistence skipped"
@@ -235,8 +236,11 @@ def run_tick(
     wall_clock: Callable[[], float] | None = None,
     clock: Callable[[], datetime] | None = None,
     only: str | None = None,
+    store_gap_seconds: float = 0.0,
 ) -> dict:
-    """`only` restricts the tick to one enabled store (one CI matrix leg) and
+    """`only` restricts the tick to the named enabled stores, comma separated
+    (one CI matrix leg), crawled one at a time with `store_gap_seconds` between
+    them (see fpt/crawl_order.py for refusals and the one retry). It
     skips the global deal sweep, which would expire other stores' deals while
     their legs are still running; `export` runs it once afterwards. Raises
     `UnknownOrDisabledStore` before any request or write.
@@ -267,9 +271,14 @@ def run_tick(
     """
     enabled = _enabled_retailers()
     if only is not None:
-        enabled = [r for r in enabled if r["slug"] == only]
-        if not enabled:
-            raise UnknownOrDisabledStore(f"store {only!r} is unknown or not enabled in config/retailers.yaml")
+        by_slug = {r["slug"]: r for r in enabled}
+        wanted = list(dict.fromkeys(only.split(",")))
+        unknown = [slug for slug in wanted if slug not in by_slug]
+        if unknown:
+            raise UnknownOrDisabledStore(
+                f"store {unknown[0]!r} is unknown or not enabled in config/retailers.yaml"
+            )
+        enabled = [by_slug[slug] for slug in wanted]
     # Looked up on `time` at call time (not bound as a default parameter
     # value) so `monkeypatch.setattr(cli_module.time, "sleep", ...)` in
     # tests -- the only way to intercept sleeping through `main()`, which
@@ -288,7 +297,6 @@ def run_tick(
     # injected fixture or test fetcher sends nothing, so it needs none.
     user_agent = BOT_TOKEN if injected_fetcher else bot_user_agent()
     egress = EgressConfig(mode="DIRECT")
-    robots_gate = RobotsGate()
 
     # Mission item 4 defaults: a conservative per-retailer task cap (was an
     # unconfigurable 50 in fpt/scheduler/queue.py's own default) plus a
@@ -316,212 +324,256 @@ def run_tick(
     deal_actions: list[dict] = []
     persisted_count = 0
 
-    def _process_retailers(conn) -> None:
+    def _crawl_store(conn, retailer_cfg: dict, robots_gate: RobotsGate):
         nonlocal task_id_counter, persisted_count
 
+        slug = retailer_cfg["slug"]
+        adapter_slug = retailer_cfg.get("adapter_slug", slug)
+        base_url = retailer_cfg.get("base_url", "")
+        allowed_hosts = retailer_cfg.get("allowed_hosts") or []
+        retailer_summary: dict = {"slug": slug, "pages": []}
+
+        if not allowed_hosts:
+            # Security review M3: no allowlist configured means no URL
+            # for this retailer can ever pass `check_url_safety` -- fail
+            # loud rather than silently fetching an unvalidated URL.
+            retailer_summary["error"] = "no_allowed_hosts_configured"
+            return retailer_summary, None
+
+        try:
+            adapter = get_adapter(adapter_slug)
+        except Exception as exc:  # noqa: BLE001
+            retailer_summary["error"] = f"unregistered_adapter:{redact(str(exc))}"
+            return retailer_summary, None
+
+        # Security review M2: `--use-stealth` alone is never enough --
+        # it must be combined with this retailer's own
+        # `stealth_approved: true` (default false for every retailer).
+        # An injected fetcher (tests, `--fixtures-manifest`) bypasses
+        # this entirely since it never touches a real network client.
+        if injected_fetcher:
+            retailer_fetcher = fetcher
+        else:
+            retailer_stealth = use_stealth and bool(retailer_cfg.get("stealth_approved", False))
+            retailer_fetcher = HttpFetcher(use_stealth=retailer_stealth)
+        # Once the store answers 429 or 403 it is asked nothing more.
+        retailer_fetcher = recorder = RefusalRecorder(retailer_fetcher)
+
+        retailer_id = _resolve_retailer_id(conn, slug) if conn is not None else None
+        if conn is not None and retailer_id is None:
+            retailer_summary["warning"] = _NOT_SEEDED_WARNING
+
+        policy_cfg = dict(retailer_cfg.get("policy", {}))
+        crawl_delay = robots_gate.crawl_delay(
+            retailer_slug=slug, base_url=base_url, fetcher=retailer_fetcher, egress=egress,
+            user_agent=user_agent, timeout_s=30.0, allowed_hosts=allowed_hosts, resolver=resolver,
+        )
+        policy_cfg["min_delay_s"] = effective_min_delay_s(policy_cfg.get("min_delay_s", 10), crawl_delay)
+        limiter = RetailerLimiter(_build_retailer_policy(policy_cfg))
+
+        pages = _discovery_pages_for(slug, conn=conn, retailer_id=retailer_id, now=run_clock.now())
+        if max_discovery_pages is not None:
+            pages = pages[:max_discovery_pages]
+
+        for page_cfg in pages:
+            page_type = _page_type_for(page_cfg["page_type"])
+            category = page_cfg.get("category_hint", "other")
+            page_result: dict = {"url": page_cfg["url"], "page_type": page_type.value}
+
+            url = page_cfg["url"]
+            pages_fetched = 0
+            page_max = max(1, int(page_cfg.get("max_pages", 1)))
+            complete = False  # did this sweep reach the end of the listing?
+
+            while recorder.refusal is None and url and pages_fetched < page_max:
+                if _out_of_time():
+                    page_result.setdefault("outcome", "SKIPPED_DEADLINE")
+                    break
+                pages_fetched += 1
+
+                task = _FakeTask(task_id_counter, url, page_type)
+                task_id_counter += 1
+                request = adapter.build_request(task)
+                robots = {
+                    "retailer_slug": slug, "fetcher": retailer_fetcher, "egress": egress,
+                    "user_agent": user_agent, "timeout_s": 30.0,
+                    "allowed_hosts": allowed_hosts, "resolver": resolver,
+                }
+                # robots.txt judges what is really asked, and every redirect of it.
+                robots_check = robots_gate.admits_url(request.url, **robots)
+                if not robots_check.allowed:
+                    page_result["outcome"] = "SKIPPED_ROBOTS"
+                    page_result["robots_reason"] = robots_check.reason
+                    break
+
+                admitted, deny_reason = limiter.can_admit("DISCOVERY", now=run_clock.now())
+                if not admitted:
+                    page_result["outcome"] = "SKIPPED_BUDGET"
+                    page_result["budget_reason"] = deny_reason
+                    break
+
+                try:
+                    response = fetch_safely(
+                        retailer_fetcher, request, egress, user_agent, timeout_s=30.0,
+                        allowed_hosts=allowed_hosts, resolver=resolver,
+                        may_fetch=lambda url: robots_gate.admits_url(url, **robots).allowed,
+                    )
+                except UnsafeUrlError as exc:
+                    page_result["error"] = f"unsafe_url:{exc.reason}"
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    page_result["error"] = f"fetch_failed:{redact(str(exc))}"
+                    break
+
+                limiter.record_request(now=run_clock.now())
+
+                sentinels = tuple(adapter.content_sentinels(page_type))
+                block_check = detect_block_or_empty(
+                    status=response.status,
+                    body=response.body,
+                    final_url=response.final_url,
+                    request_url=request.url,
+                    sentinels=sentinels,
+                )
+                limiter.record_outcome(blocked=block_check.outcome.value == "BLOCKED", now=run_clock.now())
+                page_result["outcome"] = block_check.outcome.value
+                page_result["block_signature"] = block_check.block_signature
+
+                run_clock.sleep(limiter.next_delay_s(), sleep_fn)
+
+                # BLOCKED/EMPTY/etc: never parsed, never persisted -- no
+                # observation or deal is ever attempted from a non-OK fetch.
+                if block_check.outcome.value != "OK":
+                    break
+
+                # Robustness review M4: a hostile/malformed page must
+                # never crash the whole tick.
+                try:
+                    parse_result = adapter.parse(response)
+                except RecursionError:
+                    page_result["error"] = "recursion_limit_exceeded"
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    page_result["error"] = f"parse_failed:{redact(str(exc))}"
+                    break
+
+                page_result["parse_outcome"] = parse_result.outcome.value
+                page_result["discovered_count"] = page_result.get("discovered_count", 0) + len(parse_result.discovered)
+                page_result["listing_count"] = page_result.get("listing_count", 0) + len(parse_result.listings)
+                page_result["warnings"] = list(parse_result.warnings)
+
+                next_url = parse_result.next_page_url
+                if next_url:
+                    # Security review M3: pagination follows a URL the
+                    # RETAILER supplied in its own response -- validate
+                    # it exactly like any other outbound URL before
+                    # ever building a request from it.
+                    next_safety = check_url_safety(next_url, allowed_hosts=allowed_hosts, resolver=resolver)
+                    if not next_safety.allowed:
+                        page_result.setdefault("warnings", []).append(f"next_page_url_unsafe:{next_safety.reason}")
+                        next_url = None
+
+                # Committed per store page, so a killed run keeps it.
+                with conn.transaction() if conn is not None else nullcontext():
+                    page_persisted = persist_store_page(
+                        conn, retailer_cfg=retailer_cfg, retailer_id=retailer_id, page_cfg=page_cfg,
+                        url=url, page_type=page_type, category=category, parse_result=parse_result,
+                        response=response, adapter=adapter, allowed_hosts=allowed_hosts,
+                        resolver=resolver, page_result=page_result, should_stop=_out_of_time,
+                    )
+                persisted_count += page_persisted.persisted_count
+                all_observations.extend(page_persisted.observations)
+                deal_actions.extend(page_persisted.deal_actions)
+
+                complete = not next_url and not page_result.get("stopped_early")
+                url = next_url
+
+            page_result["sweep"] = "complete" if complete else "partial"
+            retailer_summary["pages"].append(page_result)
+
+        # Drain this retailer's QUEUED ENROLL/CONFIRM/HOT/BASELINE
+        # crawl_tasks within its rate-limit budget -- this is what
+        # actually performs the product-page fetches the enroller (and
+        # fpt/store/pipeline.py, on candidate detection) queued above,
+        # in the SAME tick where doing so respects the confirmation gap
+        # (a CONFIRM task's `not_before` is never before this tick's
+        # `now`, so it is only ever leased on a LATER tick).
+        if recorder.refusal is None and conn is not None and retailer_id is not None:
+            drain_result = drain_retailer_queue(
+                conn, retailer_id=retailer_id, retailer_slug=slug, base_url=base_url, adapter=adapter,
+                fetcher=retailer_fetcher, egress=egress, limiter=limiter, robots_gate=robots_gate,
+                allowed_hosts=allowed_hosts, user_agent=user_agent, timeout_s=30.0,
+                now=run_clock.now(), resolver=resolver, sleep_fn=sleep_fn, max_tasks=max_confirm,
+                clock=run_clock,
+                # A refusal from any request ends the queue, another host's robots.txt included.
+                should_stop=lambda: _out_of_time() or recorder.refusal is not None,
+            )
+            retailer_summary["queue"] = drain_result.tasks
+            for task_result in drain_result.tasks:
+                for ingested in task_result.get("ingested", []):
+                    persisted_count += ingested["observations"]
+                    for kind in ingested["deal_actions"]:
+                        if kind != "none":
+                            deal_actions.append(
+                                {"retailer": slug, "kind": kind, "source": task_result["kind"]}
+                            )
+
+        return retailer_summary, recorder.refusal
+
+    def _record_listing(conn, retailer_cfg: dict, *, status: str = "DONE", outcome: str | None) -> None:
+        """A discovery row for a listing no stored row speaks for: BLOCKED or
+        FAILED, so the export does not call the store up to date, or OK for a
+        listing read with nothing on it."""
+        if conn is None:
+            return
+        slug = retailer_cfg["slug"]
+        with conn.transaction(), conn.cursor() as cur:
+            retailer_id = _resolve_retailer_id(conn, slug)
+            if retailer_id is not None:
+                get_or_create_crawl_task(
+                    cur, retailer_id=retailer_id, kind="DISCOVERY",
+                    page_type=PageType.CLEARANCE_LISTING, url=retailer_cfg.get("base_url", ""),
+                    dedupe_key=f"DISCOVERY:{slug}:result:{run_clock.now().isoformat()}",
+                    status=status, outcome=outcome,
+                )
+
+    def _process_retailers(conn) -> None:
         retailers = enabled
         if conn is not None:
             retailers = _least_recently_swept_first(conn, retailers)
-        for retailer_cfg in retailers:
+        shared_gate = RobotsGate()
+
+        def crawl_one(retailer_cfg: dict, is_retry: bool):
             slug = retailer_cfg["slug"]
-            if _out_of_time():
-                # Remaining retailers are retried on the NEXT tick; nothing
-                # here marks their queued tasks as failed.
-                retailers_skipped_deadline.append(slug)
-                logger.warning("cli.tick_deadline_exceeded skipping_retailer=%s", slug)
-                continue
-            adapter_slug = retailer_cfg.get("adapter_slug", slug)
-            base_url = retailer_cfg.get("base_url", "")
-            allowed_hosts = retailer_cfg.get("allowed_hosts") or []
-            retailer_summary: dict = {"slug": slug, "pages": []}
-            refused = False  # the store answered 429/403: ask it nothing more this run
-
-            if not allowed_hosts:
-                # Security review M3: no allowlist configured means no URL
-                # for this retailer can ever pass `check_url_safety` -- fail
-                # loud rather than silently fetching an unvalidated URL.
-                retailer_summary["error"] = "no_allowed_hosts_configured"
-                summary["retailers"].append(retailer_summary)
-                continue
-
             try:
-                adapter = get_adapter(adapter_slug)
-            except Exception as exc:  # noqa: BLE001
-                retailer_summary["error"] = f"unregistered_adapter:{redact(str(exc))}"
-                summary["retailers"].append(retailer_summary)
-                continue
-
-            # Security review M2: `--use-stealth` alone is never enough --
-            # it must be combined with this retailer's own
-            # `stealth_approved: true` (default false for every retailer).
-            # An injected fetcher (tests, `--fixtures-manifest`) bypasses
-            # this entirely since it never touches a real network client.
-            if injected_fetcher:
-                retailer_fetcher = fetcher
-            else:
-                retailer_stealth = use_stealth and bool(retailer_cfg.get("stealth_approved", False))
-                retailer_fetcher = HttpFetcher(use_stealth=retailer_stealth)
-
-            retailer_id = _resolve_retailer_id(conn, slug) if conn is not None else None
-            if conn is not None and retailer_id is None:
-                retailer_summary["warning"] = _NOT_SEEDED_WARNING
-
-            policy_cfg = dict(retailer_cfg.get("policy", {}))
-            crawl_delay = robots_gate.crawl_delay(
-                retailer_slug=slug, base_url=base_url, fetcher=retailer_fetcher, egress=egress,
-                user_agent=user_agent, timeout_s=30.0, allowed_hosts=allowed_hosts, resolver=resolver,
-            )
-            policy_cfg["min_delay_s"] = effective_min_delay_s(policy_cfg.get("min_delay_s", 10), crawl_delay)
-            limiter = RetailerLimiter(_build_retailer_policy(policy_cfg))
-
-            pages = _discovery_pages_for(slug, conn=conn, retailer_id=retailer_id, now=run_clock.now())
-            if max_discovery_pages is not None:
-                pages = pages[:max_discovery_pages]
-
-            for page_cfg in pages:
-                page_type = _page_type_for(page_cfg["page_type"])
-                category = page_cfg.get("category_hint", "other")
-                page_result: dict = {"url": page_cfg["url"], "page_type": page_type.value}
-
-                url = page_cfg["url"]
-                pages_fetched = 0
-                page_max = max(1, int(page_cfg.get("max_pages", 1)))
-                complete = False  # did this sweep reach the end of the listing?
-
-                while not refused and url and pages_fetched < page_max:
-                    if _out_of_time():
-                        page_result.setdefault("outcome", "SKIPPED_DEADLINE")
-                        break
-                    pages_fetched += 1
-
-                    task = _FakeTask(task_id_counter, url, page_type)
-                    task_id_counter += 1
-                    request = adapter.build_request(task)
-                    parsed_url = urlparse(request.url)  # robots.txt judges what is really asked
-                    path = parsed_url.path + (f"?{parsed_url.query}" if parsed_url.query else "")
-                    robots_check = robots_gate.admits(
-                        retailer_slug=slug, base_url=base_url, path=path or "/", fetcher=retailer_fetcher,
-                        egress=egress, user_agent=user_agent, timeout_s=30.0,
-                        allowed_hosts=allowed_hosts, resolver=resolver,
-                    )
-                    if not robots_check.allowed:
-                        page_result["outcome"] = "SKIPPED_ROBOTS"
-                        page_result["robots_reason"] = robots_check.reason
-                        break
-
-                    admitted, deny_reason = limiter.can_admit("DISCOVERY", now=run_clock.now())
-                    if not admitted:
-                        page_result["outcome"] = "SKIPPED_BUDGET"
-                        page_result["budget_reason"] = deny_reason
-                        break
-
-                    try:
-                        response = fetch_safely(
-                            retailer_fetcher, request, egress, user_agent, timeout_s=30.0,
-                            allowed_hosts=allowed_hosts, resolver=resolver,
-                        )
-                    except UnsafeUrlError as exc:
-                        page_result["error"] = f"unsafe_url:{exc.reason}"
-                        break
-                    except Exception as exc:  # noqa: BLE001
-                        page_result["error"] = f"fetch_failed:{redact(str(exc))}"
-                        break
-
-                    limiter.record_request(now=run_clock.now())
-
-                    sentinels = tuple(adapter.content_sentinels(page_type))
-                    block_check = detect_block_or_empty(
-                        status=response.status,
-                        body=response.body,
-                        final_url=response.final_url,
-                        request_url=request.url,
-                        sentinels=sentinels,
-                    )
-                    limiter.record_outcome(blocked=block_check.outcome.value == "BLOCKED", now=run_clock.now())
-                    page_result["outcome"] = block_check.outcome.value
-                    page_result["block_signature"] = block_check.block_signature
-
-                    run_clock.sleep(limiter.next_delay_s(), sleep_fn)
-
-                    if response.status in (403, 429):
-                        refused = True
-
-                    # BLOCKED/EMPTY/etc: never parsed, never persisted -- no
-                    # observation or deal is ever attempted from a non-OK fetch.
-                    if block_check.outcome.value != "OK":
-                        break
-
-                    # Robustness review M4: a hostile/malformed page must
-                    # never crash the whole tick.
-                    try:
-                        parse_result = adapter.parse(response)
-                    except RecursionError:
-                        page_result["error"] = "recursion_limit_exceeded"
-                        break
-                    except Exception as exc:  # noqa: BLE001
-                        page_result["error"] = f"parse_failed:{redact(str(exc))}"
-                        break
-
-                    page_result["parse_outcome"] = parse_result.outcome.value
-                    page_result["discovered_count"] = page_result.get("discovered_count", 0) + len(parse_result.discovered)
-                    page_result["listing_count"] = page_result.get("listing_count", 0) + len(parse_result.listings)
-                    page_result["warnings"] = list(parse_result.warnings)
-
-                    next_url = parse_result.next_page_url
-                    if next_url:
-                        # Security review M3: pagination follows a URL the
-                        # RETAILER supplied in its own response -- validate
-                        # it exactly like any other outbound URL before
-                        # ever building a request from it.
-                        next_safety = check_url_safety(next_url, allowed_hosts=allowed_hosts, resolver=resolver)
-                        if not next_safety.allowed:
-                            page_result.setdefault("warnings", []).append(f"next_page_url_unsafe:{next_safety.reason}")
-                            next_url = None
-
-                    # Committed per store page, so a killed run keeps it.
-                    with conn.transaction() if conn is not None else nullcontext():
-                        page_persisted = persist_store_page(
-                            conn, retailer_cfg=retailer_cfg, retailer_id=retailer_id, page_cfg=page_cfg,
-                            url=url, page_type=page_type, category=category, parse_result=parse_result,
-                            response=response, adapter=adapter, allowed_hosts=allowed_hosts,
-                            resolver=resolver, page_result=page_result, should_stop=_out_of_time,
-                        )
-                    persisted_count += page_persisted.persisted_count
-                    all_observations.extend(page_persisted.observations)
-                    deal_actions.extend(page_persisted.deal_actions)
-
-                    complete = not next_url and not page_result.get("stopped_early")
-                    url = next_url
-
-                page_result["sweep"] = "complete" if complete else "partial"
-                retailer_summary["pages"].append(page_result)
-
-            # Drain this retailer's QUEUED ENROLL/CONFIRM/HOT/BASELINE
-            # crawl_tasks within its rate-limit budget -- this is what
-            # actually performs the product-page fetches the enroller (and
-            # fpt/store/pipeline.py, on candidate detection) queued above,
-            # in the SAME tick where doing so respects the confirmation gap
-            # (a CONFIRM task's `not_before` is never before this tick's
-            # `now`, so it is only ever leased on a LATER tick).
-            if not refused and conn is not None and retailer_id is not None:
-                drain_result = drain_retailer_queue(
-                    conn, retailer_id=retailer_id, retailer_slug=slug, base_url=base_url, adapter=adapter,
-                    fetcher=retailer_fetcher, egress=egress, limiter=limiter, robots_gate=robots_gate,
-                    allowed_hosts=allowed_hosts, user_agent=user_agent, timeout_s=30.0,
-                    now=run_clock.now(), resolver=resolver, sleep_fn=sleep_fn, max_tasks=max_confirm,
-                    clock=run_clock, should_stop=_out_of_time,
+                # A retry reads robots.txt again: the refusal may have been for it.
+                store_summary, refusal = _crawl_store(
+                    conn, retailer_cfg, RobotsGate() if is_retry else shared_gate
                 )
-                retailer_summary["queue"] = drain_result.tasks
-                for task_result in drain_result.tasks:
-                    for ingested in task_result.get("ingested", []):
-                        persisted_count += ingested["observations"]
-                        for kind in ingested["deal_actions"]:
-                            if kind != "none":
-                                deal_actions.append(
-                                    {"retailer": slug, "kind": kind, "source": task_result["kind"]}
-                                )
+            except Exception as exc:  # noqa: BLE001 - one store must not stop the others
+                logger.error("cli.store_crashed store=%s error=%s", slug, redact(str(exc)))
+                _record_listing(conn, retailer_cfg, status="FAILED", outcome=None)
+                return {"slug": slug, "pages": [], "error": f"crashed:{type(exc).__name__}",
+                        "crashed": True}, None
+            result = classify(store_summary, refusal)
+            if result == "refused":
+                _record_listing(conn, retailer_cfg, outcome="BLOCKED")
+            elif result == "failed":
+                _record_listing(conn, retailer_cfg, status="FAILED", outcome=None)
+            elif result == "empty":
+                _record_listing(conn, retailer_cfg, outcome="OK")
+            return store_summary, refusal
 
-            summary["retailers"].append(retailer_summary)
+        for store_summary in crawl_stores(
+            retailers, crawl_one, clock=run_clock, sleep_fn=sleep_fn, gap_s=store_gap_seconds,
+            out_of_time=_out_of_time, time_left=lambda: tick_deadline_at - wall_clock(),
+            on_unasked_refusal=lambda cfg: _record_listing(conn, cfg, outcome="BLOCKED"),
+        ):
+            if store_summary.get("note") == "deadline":
+                retailers_skipped_deadline.append(store_summary["slug"])
+                logger.warning("cli.tick_deadline_exceeded skipping_retailer=%s", store_summary["slug"])
+            else:
+                summary["retailers"].append(store_summary)
 
     db_status: str
     try:
@@ -539,6 +591,8 @@ def run_tick(
         db_status = f"dry-run (no DB): {exc}"
         _process_retailers(None)
 
+    summary["results"] = results_by_name(summary["retailers"])
+    summary["results"]["skipped"] += retailers_skipped_deadline
     summary["observations"] = all_observations
     summary["deal_actions"] = deal_actions
     summary["db"] = db_status
@@ -559,8 +613,15 @@ def main(argv: list[str] | None = None) -> int:
         "--only",
         default=None,
         metavar="SLUG",
-        help="Crawl only this enabled store and skip the global deal sweep (run `export` afterwards, "
-             "which sweeps). Exits 1 if the store is unknown or disabled, or the database or its retailer row is missing.",
+        help="Crawl only these enabled stores (comma separated), one at a time, and skip the global "
+             "deal sweep (run `export` afterwards, which sweeps). Exits 1 if a store is unknown or "
+             "disabled, or the database or a retailer row is missing.",
+    )
+    tick_parser.add_argument(
+        "--store-gap-seconds",
+        type=float,
+        default=0.0,
+        help="Wait this long between one store and the next.",
     )
     tick_parser.add_argument(
         "--max-discovery-pages",
@@ -648,6 +709,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_confirm=args.max_confirm,
                 deadline_seconds=args.deadline_seconds,
                 only=args.only,
+                store_gap_seconds=args.store_gap_seconds,
             )
         except UnknownOrDisabledStore as exc:
             logger.error("cli.unknown_or_disabled_store %s", exc)
@@ -669,9 +731,13 @@ def main(argv: list[str] | None = None) -> int:
                 failure = ("DB_NOT_CONNECTED", "ran without a usable database")
             elif any(r.get("warning") == _NOT_SEEDED_WARNING for r in summary["retailers"]):
                 failure = ("RETAILER_NOT_SEEDED", "has no row in the retailers table")
+        crashed = [r["slug"] for r in summary["retailers"] if r.get("crashed")]
+        if not failure and crashed:
+            failure = ("STORE_FAILED", f"stopped with an error on: {', '.join(crashed)}")
         if failure:
             code, reason = failure
-            message = f"store {args.only!r} {reason}, so nothing was saved"
+            message = (reason if code == "STORE_FAILED"
+                       else f"store {args.only!r} {reason}, so nothing was saved")
             logger.error("cli.%s %s", code.lower(), message)
             summary["error"] = {"code": code, "message": message, "details": {}}
         json.dump(summary, sys.stdout, indent=2, default=str)
@@ -684,7 +750,7 @@ def main(argv: list[str] | None = None) -> int:
                 enable_incremental_commits(conn)
                 result = backfill(conn)
         except DatabaseUnavailable as exc:
-            json.dump({"error": f"database_unavailable: {exc}"}, sys.stdout, indent=2)
+            json.dump({"error": str(exc)}, sys.stdout, indent=2)  # code and type only
             sys.stdout.write("\n")
             return 1
         json.dump(asdict(result), sys.stdout, indent=2)
@@ -698,7 +764,7 @@ def main(argv: list[str] | None = None) -> int:
                 result = process_pending_captures(conn)
                 deals = fetch_private_deals(conn, now=now)
         except DatabaseUnavailable as exc:
-            json.dump({"error": f"database_unavailable: {exc}"}, sys.stdout, indent=2)
+            json.dump({"error": str(exc)}, sys.stdout, indent=2)  # code and type only
             sys.stdout.write("\n")
             return 1
         path = write_private_deals(deals, generated_at=now)
@@ -724,7 +790,7 @@ def main(argv: list[str] | None = None) -> int:
                 storage = build_storage_from_env()
                 outcome = run_export(conn, storage, force=args.force, dry_run=args.dry_run)
         except DatabaseUnavailable as exc:
-            json.dump({"error": f"database_unavailable: {exc}"}, sys.stdout, indent=2)
+            json.dump({"error": str(exc)}, sys.stdout, indent=2)  # code and type only
             sys.stdout.write("\n")
             return 1
 
@@ -734,6 +800,7 @@ def main(argv: list[str] | None = None) -> int:
                 "promoted": outcome.promoted,
                 "gate_failures": outcome.gate_failures,
                 "counts": outcome.counts,
+                "dropped": outcome.dropped,
                 "files_written": outcome.files_written,
             },
             sys.stdout,

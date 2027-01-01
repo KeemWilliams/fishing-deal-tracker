@@ -35,7 +35,7 @@ from fpt.pipeline.validate import (
     validate_observation,
 )
 from fpt.store import catalog, listings as listings_store
-from fpt.store.categorize import apply_categories, category_for, stored_variants
+from fpt.store.categorize import apply_categories, category_for, fill_brands, stored_variants
 from fpt.store.deal_book import SqlDealBook
 from fpt.store.deal_flow import DealAction, Sighting, apply_sighting
 from fpt.store.observations import (
@@ -273,6 +273,7 @@ def ingest_parsed_listing(
             unit_count=listing.offers[0].unit_count if listing.offers else None,
             gtin14=gtin14,
         )
+    fill_brands(cur, [(variant_id, brand_display)])
     stored_category = apply_categories(cur, [(variant_id, classified)])[variant_id]
     floor_cents = _category_floor_cents(stored_category, bands)
 

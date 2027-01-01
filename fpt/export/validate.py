@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 import jsonschema
 
-from fpt.adapters._shared import load_allowed_hosts
+from fpt.adapters._shared import is_misleading_url, load_allowed_hosts, sanitize_image_url
 
 # H1: every published URL must be https AND on a host this retailer
 # actually serves -- re-checked here at export time (belt-and-suspenders
@@ -220,6 +220,17 @@ PRODUCT_SCHEMA = {
 }
 
 
+# Each load parses retailers.yaml, and one export checks thousands of URLs.
+_allowed_hosts_cache: dict[tuple[object, str], frozenset[str]] = {}
+
+
+def _allowed_hosts(retailer_slug: str) -> frozenset[str]:
+    key = (load_allowed_hosts, retailer_slug)
+    if key not in _allowed_hosts_cache:
+        _allowed_hosts_cache[key] = load_allowed_hosts(retailer_slug)
+    return _allowed_hosts_cache[key]
+
+
 def _url_error(retailer_slug: str, url: str, *, context: str) -> str | None:
     """H1: `url`/`retailer_url` must start with `https://` and its host
     must be in `retailer_slug`'s allowed hosts. Returns an error string
@@ -227,7 +238,9 @@ def _url_error(retailer_slug: str, url: str, *, context: str) -> str | None:
     into one `ExportValidationError`."""
     if not isinstance(url, str) or not _HTTPS_PREFIX_RE.match(url):
         return f"{context}: url must start with https:// (got {url!r})"
-    allowed_hosts = load_allowed_hosts(retailer_slug)
+    if is_misleading_url(url):
+        return f"{context}: url holds a backslash, control character, credentials or port ({url!r})"
+    allowed_hosts = _allowed_hosts(retailer_slug)
     try:
         host = (urlsplit(url).hostname or "").lower()
     except ValueError:
@@ -235,6 +248,50 @@ def _url_error(retailer_slug: str, url: str, *, context: str) -> str | None:
     if not allowed_hosts or host not in allowed_hosts:
         return f"{context}: url host {host!r} is not an allowed host for retailer {retailer_slug!r}"
     return None
+
+
+# Where the Shopify stores' product JSON points. Same rule as the site's
+# safeImageUrl: a visitor's browser requests every image address we publish.
+_SHARED_IMAGE_HOSTS = frozenset({"cdn.shopify.com"})
+
+
+def safe_image_url(retailer_slug: str, url: str | None) -> str | None:
+    """`url` if it may be published as this store's photo, else None."""
+    hosts = _allowed_hosts(retailer_slug) | _SHARED_IMAGE_HOSTS
+    safe = sanitize_image_url(url, base_url="", allowed_hosts=hosts)
+    return url if safe == url else None
+
+
+def _schema_errors(document: Any, schema: dict) -> list[str]:
+    validator = jsonschema.Draft202012Validator(schema)
+    return [f"{'.'.join(str(p) for p in e.path) or '<root>'}: {e.message}" for e in validator.iter_errors(document)]
+
+
+def deal_errors(deal: dict) -> list[str]:
+    """Why this deal may not be published; empty if it may."""
+    errors = _schema_errors(deal, DEAL_SCHEMA)
+    if errors:
+        return errors
+    # Publish-rule cross-check that a plain schema can't express: a
+    # RETAILER_CLAIMED reference must never leak into `reference` -- CLAIMED
+    # lane deals must have reference == null (was-price kept separate).
+    if deal["lane"] == "CLAIMED" and deal["reference"] is not None:
+        errors.append(f"deal {deal['deal_id']}: CLAIMED lane must not carry a verified reference")
+    if deal["lane"] in ("VERIFIED", "USED") and deal["reference"] is None:
+        errors.append(f"deal {deal['deal_id']}: {deal['lane']} lane requires a verified reference")
+    url_error = _url_error(deal["retailer_slug"], deal["retailer_url"], context=f"deal {deal['deal_id']}")
+    if url_error:
+        errors.append(url_error)
+    return errors
+
+
+def offer_errors(offer: dict) -> list[str]:
+    """Why this product-page offer may not be published; empty if it may."""
+    errors = _schema_errors(offer, _PRODUCT_OFFER_SCHEMA)
+    if errors:
+        return errors
+    url_error = _url_error(offer["retailer_slug"], offer["url"], context="offer")
+    return [url_error] if url_error else []
 
 
 class ExportValidationError(ValueError):
@@ -245,8 +302,7 @@ class ExportValidationError(ValueError):
 
 
 def _validate(document: Any, schema: dict, what: str) -> None:
-    validator = jsonschema.Draft202012Validator(schema)
-    errors = [f"{'.'.join(str(p) for p in e.path) or '<root>'}: {e.message}" for e in validator.iter_errors(document)]
+    errors = _schema_errors(document, schema)
     if errors:
         raise ExportValidationError(what, errors)
 
@@ -257,18 +313,7 @@ def validate_meta(meta: dict) -> None:
 
 def validate_deals_feed(feed: dict) -> None:
     _validate(feed, DEALS_FEED_SCHEMA, "deals.json")
-    errors: list[str] = []
-    # Publish-rule cross-check that a plain schema can't express: a
-    # RETAILER_CLAIMED reference must never leak into `reference` -- CLAIMED
-    # lane deals must have reference == null (was-price kept separate).
-    for deal in feed["deals"]:
-        if deal["lane"] == "CLAIMED" and deal["reference"] is not None:
-            errors.append(f"deal {deal['deal_id']}: CLAIMED lane must not carry a verified reference")
-        if deal["lane"] in ("VERIFIED", "USED") and deal["reference"] is None:
-            errors.append(f"deal {deal['deal_id']}: {deal['lane']} lane requires a verified reference")
-        url_error = _url_error(deal["retailer_slug"], deal["retailer_url"], context=f"deal {deal['deal_id']}")
-        if url_error:
-            errors.append(url_error)
+    errors = [e for deal in feed["deals"] for e in deal_errors(deal)]
     if errors:
         raise ExportValidationError("deals.json", errors)
 

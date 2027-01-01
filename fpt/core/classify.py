@@ -33,7 +33,7 @@ _RULES: tuple[tuple[str, str], ...] = (
               r"|(?:tackle|utility|lure|bait|jig|fly|worm|hook) (?:wallets?|cases?|storage)"
               r"|tackle (?:management )?systems?|box(?:es)?|trays?|binders?|organi[sz]ers?"
               r"|stowaways?"),
-    (TOOLS, r"(?:crimping )?pliers|forceps|(?:line )?cutters?|nippers?|scissors|crimpers?"
+    (TOOLS, r"(?:crimping )?pliers|forceps?|(?:hook )?extractors?|tools? combo(?: kit)?|tool kits?|(?:line )?cutters?|nippers?|scissors|crimpers?"
             r"|(?:fish|lip)[- ]?grips?|grippers?|(?:hook )?sharpeners?|hook removers?"
             r"|de[- ]?hookers?|disgorgers?|knot (?:tools?|tyers?|tiers?)|tools?"
             r"|(?:fishing |fish |digital )?scales?"),
@@ -42,9 +42,9 @@ _RULES: tuple[tuple[str, str], ...] = (
     (OTHER, r"(?:rod|reel) (?:socks?|gloves?|sleeves?|covers?|cases?|racks?|tubes?|grease|oil)"),
     (OTHER, r"holders?|covers?|cases?|bags?|backpacks?|storage|wallets?|kni(?:fe|ves)"
             r"|removers?|grease|lube|mounts?|racks?|carts?|seats?"
-            r"|anchors?|crates?|leash(?:es)?|coolers?|tumblers?|mugs?|drinkware|bottles?|decals?"
-            r"|stickers?|gift cards?|attractants?|scents?|dyes?|glue|spare spools?|chargers?"
-            r"|batter(?:y|ies)|towels?|flags?|straps?|accessor(?:y|ies)"),
+            r"|float tubes?|pontoons?|anchors?|crates?|leash(?:es)?|coolers?|tumblers?|mugs?|drinkware|bottles?|decals?"
+            r"|stickers?|gift cards?|attractants?|scents?|dyes?|glue|spare spools?"
+            r"|towels?|flags?|straps?|accessor(?:y|ies)"),
     (APPAREL, r"(?:t[- ]?)?shirts?|tees?|hoodies?|hoody|sweatshirts?|sweaters?|pullovers?|jerseys?"
               r"|jackets?|parkas?|pants|shorts|bibs?|hats?|caps?|beanies?|visors?|socks?|buffs?"
               r"|gaiters?|sunglasses|polarized glasses|apparel|clothing|headwear|rain ?(?:gear|suit)"),
@@ -52,10 +52,11 @@ _RULES: tuple[tuple[str, str], ...] = (
               r"|rod ?/ ?reel(?: sets?)?"),
     ("kayak", r"kayaks?|canoes?|(?:stand[- ]up )?paddle ?boards?|paddles?(?![- ]?tail)"),
     ("electronics", r"fish[- ]?finders?|depth[- ]?finders?|sonars?|gps|chart ?plotters?"
-                    r"|trolling motors?|transducers?|live ?scope|electronics"),
+                    r"|trolling motors?|transducers?|live ?scope|electronics"
+                    r"|(?:on[- ]?board |battery )?chargers?|batter(?:y|ies)|power (?:cables?|cords?)"),
     ("net", r"(?:landing |cast )?nets?(?![- ]?bait)"),
     ("terminal", r"(?:offset |treble |circle |weighted )?hooks?|trebles?|weights?|sinkers?"
-                 r"|swivels?|snaps?|jig[- ]?heads?|split rings?|beads?|bobbers?|floats?"
+                 r"|swivels?|(?<!cold )snaps?|jig[- ]?heads?|split rings?|beads?|bobbers?|floats?"
                  r"|terminal(?: tackle)?"),
     ("line", r"(?:fishing |fly |braided )?lines?|braids?|braided|fluorocarbon(?: leaders?)?"
              r"|monofilament|mono|leaders?|tippets?"),
@@ -70,7 +71,7 @@ _RULES: tuple[tuple[str, str], ...] = (
                   r"|chatter ?baits?|bladed jigs?|blade ?baits?|spoons?|jigs?|plugs?"
                   r"|walking ?baits?|wake ?baits?|prop ?baits?|minnow lures?|glide ?baits?"
                   r"|(?:jointed|floating|sinking|slow sink) (?:swim ?|wake ?)?baits?"
-                  r"|jointed swim ?baits?|wire ?baits?|(?:mid|deep) runners?|lipless"),
+                  r"|jointed swim ?baits?|wire ?baits?|(?:mid|deep) runners?|lipless|flat[- ]?fall"),
     ("rod", r"(?:fishing |fly |spinning |casting )?rods?"),
     ("reel", r"(?:fishing |fly |spinning |casting )?reels?|baitcasters?"),
 )
@@ -81,6 +82,10 @@ _COMPILED = tuple((category, re.compile(rf"\b(?:{pattern})\b")) for category, pa
 _WITH_CLAUSE_RE = re.compile(r"\b(?:with|w/|includes?|including)(?=\s).*$")
 _WADER_RE = re.compile(r"\b(?:waders?|wading (?:boots?|shoes?)|hip boots?)\b")
 _WADER_TYPE_RE = re.compile(r"\b(?:waders?|wading)\b")
+# A swimbait rigged through the body, not fishing line.
+_LINE_THRU_RE = re.compile(r"\bline[- ]?thr(?:u|ough)\b")
+# A counted assortment of baits sold in a box: the box does not say which baits.
+_BAIT_KIT_RE = re.compile(r"\bbait box kits?\b.*\b\d+ ?(?:pieces?|pcs?)\b")
 # Spares and add-ons sold for waders and wading boots; "+ belt" is a bundle.
 _WADER_EXTRA_RE = re.compile(
     r"(?<!\+ )(?<!& )(?<!and )\b(?:belts?|staff|repair|patch(?:es)?|hangers?|bags?|laces|cleats"
@@ -112,10 +117,10 @@ def _head_category(text: str) -> str | None:
 def classify(name: str | None, product_type: str | None = None) -> str | None:
     """A `products.category` value, or None when nothing is recognised."""
     title = " ".join((name or "").lower().split())
-    title = _WITH_CLAUSE_RE.sub("", title).strip()
+    title = _LINE_THRU_RE.sub("", _WITH_CLAUSE_RE.sub("", title)).strip()
     kind = " ".join((product_type or "").lower().split())
 
-    by_name = _head_category(title)
+    by_name = None if _BAIT_KIT_RE.search(title) else _head_category(title)
     # "Gator Waders Swamp Jacket" is a jacket; waders themselves are not clothing.
     if by_name != APPAREL:
         extra = _WADER_EXTRA_RE.search(title)

@@ -1,60 +1,31 @@
 ---
-// A small inline-SVG area sparkline for a variant's price history. No
-// charting library -- this is deliberately minimal (one polyline + one
-// filled area), computed entirely at build time from data already on the
-// Product payload. Decorative by default; the real numbers live in the
-// offers table and the history table below it, so the SVG carries an
-// aria-label summary rather than duplicating every data point for screen
-// readers.
+// A small step chart of a variant's price, computed at build time. The high,
+// low and dates are real text beside it; the table below holds every figure.
 import type { ProductHistoryPoint } from '../lib/types';
-import { formatCents } from '../lib/format';
+import { CHART, chartShape, dailyLow } from '../lib/chart';
+import { formatCents, formatDay } from '../lib/format';
 
 interface Props {
   history: ProductHistoryPoint[];
 }
 
-const { history } = Astro.props;
-
-const WIDTH = 320;
-const HEIGHT = 80;
-const PAD = 4;
-
-const points = [...history].sort((a, b) => a.date.localeCompare(b.date));
-const prices = points.map((p) => p.price_cents);
-const min = Math.min(...prices);
-const max = Math.max(...prices);
-const range = max - min || 1;
-
-function coords(): { x: number; y: number }[] {
-  if (points.length === 1) {
-    return [{ x: PAD, y: HEIGHT / 2 }];
-  }
-  return points.map((p, i) => {
-    const x = PAD + (i / (points.length - 1)) * (WIDTH - PAD * 2);
-    const y = PAD + (1 - (p.price_cents - min) / range) * (HEIGHT - PAD * 2);
-    return { x, y };
-  });
-}
-
-const coordList = coords();
-const linePath = coordList.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
-const areaPath =
-  coordList.length > 0
-    ? `${linePath} L${coordList[coordList.length - 1].x.toFixed(1)},${HEIGHT - PAD} L${coordList[0].x.toFixed(1)},${HEIGHT - PAD} Z`
-    : '';
-
-const first = points[0];
-const last = points[points.length - 1];
-const trendLabel =
-  first && last && first !== last
-    ? `Price history from ${formatCents(first.price_cents)} to ${formatCents(last.price_cents)} over the tracked period.`
-    : 'Not enough price history to chart a trend yet.';
-
+const { days, mixed } = dailyLow(Astro.props.history);
+const { path, high, low, first, last, gaps } = chartShape(days);
+const label = `Price history from ${formatCents(first.cents)} to ${formatCents(last.cents)} over the tracked period.`;
 ---
 
-{points.length >= 2 && (
-  <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} class="spark" role="img" aria-label={trendLabel} preserveAspectRatio="none">
-    <path d={areaPath} fill="currentColor" fill-opacity="0.08"></path>
-    <path d={linePath} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+<div class="chart">
+  {mixed && <p class="chart-note">Lowest price we saw each day.</p>}
+  <p class="chart-range">
+    <span>{`High ${formatCents(high)}`}</span>
+    <span>{`Low ${formatCents(low)}`}</span>
+  </p>
+  <svg viewBox={`0 0 ${CHART.width} ${CHART.height}`} class="spark" role="img" aria-label={label} preserveAspectRatio="none">
+    <path d={path} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"></path>
   </svg>
-)}
+  <p class="chart-dates">
+    <span>{formatDay(first.date)}</span>
+    <span>{formatDay(last.date)}</span>
+  </p>
+  {gaps && <p class="chart-note">Breaks in the line are days we did not check.</p>}
+</div>

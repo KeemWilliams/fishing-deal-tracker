@@ -16,11 +16,17 @@ names); checks 3/4 are enforced elsewhere (fetch layer / config).
 from __future__ import annotations
 
 import hashlib
-import urllib.robotparser
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlsplit
 
+from fpt.fetch import robots_rules
 from fpt.fetch.identity import BOT_TOKEN
+
+# RFC 9309 asks for at least 500 KiB to be read. A larger file is not cut,
+# which could drop a Disallow: nothing on that host is crawled.
+MAX_ROBOTS_BYTES = 500 * 1024
+# A store asking for more than this between requests cannot be crawled in a run.
+MAX_CRAWL_DELAY_S = 600
 
 # A blanket disallow ("/") for any of these token groups is treated as the
 # site stating its position toward automated agents -- we do not argue our
@@ -71,56 +77,40 @@ def check_admission(
         # robots.txt before crawling anything -- fail closed.
         return RobotsCheck(allowed=False, reason="robots_txt_unreachable", robots_txt_sha256=None)
 
+    size = len(text.encode("utf-8", errors="replace"))
+    if size > MAX_ROBOTS_BYTES:
+        return RobotsCheck(allowed=False, reason="robots_txt_too_large", robots_txt_sha256=None)
     digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+
+    def refused(reason: str) -> RobotsCheck:
+        return RobotsCheck(allowed=False, reason=reason, robots_txt_sha256=digest)
 
     for group_name in NAMED_AGENT_GROUPS_TO_RESPECT:
         if _group_disallows_everything(text, group_name):
-            return RobotsCheck(
-                allowed=False,
-                reason=f"whole_site_disallowed_for_group:{group_name}",
-                robots_txt_sha256=digest,
-            )
-
-    parser = urllib.robotparser.RobotFileParser()
-    parser.parse(text.splitlines())
-
-    parsed = urlparse(base_url)
-    full_url = f"{parsed.scheme}://{parsed.netloc}{path}"
+            return refused(f"whole_site_disallowed_for_group:{group_name}")
 
     for ua in (identified_user_agent, "*"):
-        if not parser.can_fetch(ua, full_url):
-            return RobotsCheck(
-                allowed=False,
-                # The product token only: the full string carries the contact email,
-                # and reasons are printed to run logs.
-                reason=f"disallowed_for_ua:{ua.split('/')[0]}",
-                robots_txt_sha256=digest,
-            )
+        # The product token only: the full string carries the contact email,
+        # and reasons are printed to run logs.
+        token = ua.split("/")[0]
+        groups = robots_rules.groups_for(text, token) or robots_rules.groups_for(text, "*")
+        if not robots_rules.is_allowed(groups, path):
+            return refused(f"disallowed_for_ua:{token}")
+
+    delay = crawl_delay_seconds(text, identified_user_agent)
+    if delay is not None and delay > MAX_CRAWL_DELAY_S:
+        return refused("crawl_delay_too_long")
 
     return RobotsCheck(allowed=True, reason=None, robots_txt_sha256=digest)
 
 
 def _group_disallows_everything(robots_text: str, group_name: str) -> bool:
-    """True if `group_name`'s User-agent block contains `Disallow: /` (or
-    `Disallow: /*`), i.e. the whole site is blocked for that named agent.
-    """
-    current_group_matches = False
-    for raw_line in robots_text.splitlines():
-        line = raw_line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        if ":" not in line:
-            continue
-        key, _, value = line.partition(":")
-        key = key.strip().lower()
-        value = value.strip()
-        if key == "user-agent":
-            current_group_matches = value.lower() == group_name.lower()
-            continue
-        if key == "disallow" and current_group_matches:
-            if value in ("/", "/*"):
-                return True
-    return False
+    """True if a group naming `group_name` disallows every path."""
+    return any(
+        not allow and robots_rules.is_blanket(pattern)
+        for group in robots_rules.groups_for(robots_text, group_name)
+        for allow, pattern in group.rules
+    )
 
 
 class RobotsGate:
@@ -150,8 +140,10 @@ class RobotsGate:
         allowed_hosts,
         resolver=None,
     ) -> str | None:
-        if retailer_slug in self._text_cache:
-            return self._text_cache[retailer_slug]
+        robots_url = urljoin(base_url, "/robots.txt")
+        key = f"{retailer_slug} {robots_url}"
+        if key in self._text_cache:
+            return self._text_cache[key]
 
         # Local import: avoids a hard import-time dependency from this
         # module (unit-tested with no fetch layer at all) on the fetch
@@ -159,7 +151,6 @@ class RobotsGate:
         from fpt.core.models import FetchRequest, PageType
         from fpt.fetch.url_safety import UnsafeUrlError, fetch_safely
 
-        robots_url = urljoin(base_url, "/robots.txt")
         text: str | None
         try:
             request = FetchRequest(task_id=0, page_type=PageType.PRODUCT, url=robots_url)
@@ -173,7 +164,7 @@ class RobotsGate:
         except Exception:  # noqa: BLE001 - any transport failure -> fail closed (no text -> not admitted)
             text = None
 
-        self._text_cache[retailer_slug] = text
+        self._text_cache[key] = text
         return text
 
     def admits(
@@ -194,6 +185,15 @@ class RobotsGate:
             user_agent=user_agent, timeout_s=timeout_s, allowed_hosts=allowed_hosts, resolver=resolver,
         )
         return check_admission(base_url=base_url, path=path, fetch_text=lambda _url: text, identified_user_agent=user_agent)
+
+    def admits_url(self, url: str, **kwargs) -> RobotsCheck:
+        """`admits` for a full URL, under the robots.txt of its own host."""
+        parts = urlsplit(url)
+        path = parts.path or "/"
+        # An empty query is still sent with its "?".
+        if "?" in url.split("#", 1)[0]:
+            path += f"?{parts.query}"
+        return self.admits(base_url=f"{parts.scheme}://{parts.netloc}", path=path, **kwargs)
 
     def crawl_delay(
         self,
@@ -217,11 +217,9 @@ class RobotsGate:
 
 
 def crawl_delay_seconds(robots_text: str, user_agent: str) -> float | None:
-    """Return an explicit Crawl-delay for `user_agent`'s group if present."""
-    parser = urllib.robotparser.RobotFileParser()
-    parser.parse(robots_text.splitlines())
-    try:
-        delay = parser.crawl_delay(user_agent)
-    except Exception:
-        return None
-    return float(delay) if delay is not None else None
+    """The Crawl-delay of the group naming us, else of the "*" group."""
+    for token in (user_agent.split("/")[0], "*"):
+        delays = [d for g in robots_rules.groups_for(robots_text, token) for d in g.crawl_delays]
+        if delays:
+            return max(delays)
+    return None

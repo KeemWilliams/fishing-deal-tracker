@@ -171,6 +171,9 @@ class DiscoveredItem:  # a row on a clearance/used/catalog grid
     claimed_reference_kind: ClaimedReferenceKind | None
     condition_hint: Condition | None  # USED_LISTING rows
     category_hint: str
+    # The store's own photo, linked and never copied (`_shared.sanitize_image_url`).
+    image_url: str | None = None
+    brand_raw: str | None = None  # only when the grid row names it
 
 
 @dataclass(frozen=True)

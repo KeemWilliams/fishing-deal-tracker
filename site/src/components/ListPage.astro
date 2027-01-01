@@ -6,9 +6,9 @@ import FeedStatusBanner from './FeedStatusBanner.astro';
 import StoreHealth from './StoreHealth.astro';
 import { loadDeals, loadMeta, loadProductPages, loadSecondTierDeals } from '../lib/feed';
 import { buildCards, type Card, type Tier } from '../lib/cards';
-import { categoryLabel } from '../lib/format';
+import { categoryButtons, categoryLabel } from '../lib/format';
+import { storeRows } from '../lib/stores';
 import { BASE_URL } from '../lib/site-config';
-import type { Category } from '../lib/types';
 
 interface Props {
   tier: Tier;
@@ -38,16 +38,13 @@ const pages = new Set((await loadProductPages()).map((p) => p.slug));
 const showMedia = cards.some((card) => card.image);
 
 const total = (list: Card[]) => list.filter((card) => !card.soldOut).length;
-const order: Category[] = ['rod', 'reel', 'combo', 'hard_bait', 'soft_bait', 'line', 'terminal', 'net', 'electronics', 'kayak', 'apparel', 'other'];
-const categories = order.filter((c) => [...top, ...lower].some((card) => card.category === c));
+const categories = categoryButtons([...top, ...lower].map((card) => card.category));
 
-const names = new Map(meta.retailers.map((r) => [r.slug, r.name]));
-for (const card of cards) if (!names.has(card.stores[0])) names.set(card.stores[0], card.storeName);
-const stores = Array.from(names, ([slug, name]) => ({
-  slug,
-  name,
-  count: cards.filter((card) => !card.soldOut && card.stores.includes(slug)).length,
-})).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+const rows = storeRows(meta.retailers, top, lower);
+const stores = rows
+  .map((row) => ({ slug: row.slug, name: row.name, count: mid ? row.mid : row.top }))
+  .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+const show = { verified: cards.some((c) => c.verified), sold: cards.some((c) => c.soldOut) };
 
 // Just enough of the other section to say how many of its products match.
 const otherIndex = JSON.stringify(
@@ -60,7 +57,7 @@ const current = meta.retailers.filter((r) => !r.stale).length;
 const title = mid ? 'Smaller markdowns' : 'Clearance tackle';
 ---
 
-<BaseLayout title={title}>
+<BaseLayout title={title} storesHref="#stores">
   <div class="wrap">
     <FeedStatusBanner meta={meta} />
 
@@ -124,7 +121,7 @@ const title = mid ? 'Smaller markdowns' : 'Clearance tackle';
 
         <div class="layout" id="layout" data-tier={tier} data-other={otherIndex}>
           <aside id="side" class="side" aria-label="Filters" data-js hidden>
-            <FilterBar tier={tier} stores={stores} />
+            <FilterBar tier={tier} stores={stores} show={show} />
           </aside>
 
           <section aria-labelledby="results-heading" id="results">
@@ -144,6 +141,11 @@ const title = mid ? 'Smaller markdowns' : 'Clearance tackle';
               </div>
             </div>
 
+            <div class="chips" id="chips" hidden>
+              <ul id="chip-list" aria-label="Active filters"></ul>
+              <button type="button" class="btn" id="clear-all" data-testid="clear-all">Clear all</button>
+            </div>
+
             <ul class:list={['grid', mid && 'lite', !showMedia && 'noimg']} id="grid">
               {cards.map((card) => (
                 <DealCard card={card} hasPage={pages.has(card.slug)} showMedia={showMedia} />
@@ -152,7 +154,7 @@ const title = mid ? 'Smaller markdowns' : 'Clearance tackle';
 
             <div class="empty" id="no-match" hidden>
               <h2>Nothing matches</h2>
-              <p>Try a shorter search, a lower discount or more stores.</p>
+              <p id="no-match-advice"></p>
               <button type="button" class="btn primary" id="clear">Clear search and filters</button>
             </div>
             <p class="cross" id="cross" role="status" hidden>
@@ -175,10 +177,11 @@ const title = mid ? 'Smaller markdowns' : 'Clearance tackle';
             <button type="button" class="btn primary" id="apply">Show deals</button>
           </div>
         </dialog>
+        <script is:inline src={`${BASE_URL}scripts/list-logic.js`} defer></script>
         <script is:inline src={`${BASE_URL}scripts/list.js`} defer></script>
       </>
     )}
 
-    <StoreHealth retailers={meta.retailers} />
+    <StoreHealth rows={rows} />
   </div>
 </BaseLayout>

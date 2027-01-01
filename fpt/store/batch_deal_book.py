@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from fpt.core import store_config
 from fpt.deals.references import (
     CrossRetailerCandidate,
     NonClearanceDay,
@@ -137,7 +138,7 @@ class BatchDealBook(SqlDealBook):
             JOIN listings l2 ON l2.variant_id = q.variant_id AND l2.unit_count = q.unit_count
             JOIN offers o2 ON o2.listing_id = l2.id AND o2.condition_group = 'NEW' AND o2.is_active
             JOIN sellers s2 ON s2.id = o2.seller_id AND s2.seller_type = 'FIRST_PARTY'
-            JOIN retailers r2 ON r2.id = l2.retailer_id
+            JOIN retailers r2 ON r2.id = l2.retailer_id AND r2.slug = ANY(%(stores)s)
             JOIN product_variants pv2 ON pv2.id = l2.variant_id
             JOIN products p2 ON p2.id = pv2.product_id
             JOIN LATERAL (
@@ -156,7 +157,8 @@ class BatchDealBook(SqlDealBook):
               )
             ORDER BY q.offer_id, l2.retailer_id, po2.observed_at DESC
             """,
-            {"wanted": rows_param(wanted), "days": deals_store._CROSS_RETAILER_MAX_AGE_DAYS},
+            {"wanted": rows_param(wanted), "days": deals_store._CROSS_RETAILER_MAX_AGE_DAYS,
+             "stores": store_config.enabled_slugs()},
         )
         for offer_id, slug, match_status, price, variant_key, unit_count in self.cur.fetchall():
             self._cross.setdefault(offer_id, []).append(CrossRetailerCandidate(

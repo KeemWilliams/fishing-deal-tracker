@@ -25,7 +25,6 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
-from urllib.parse import urlparse
 
 from fpt.core.models import PageType, ResponseOutcome
 from fpt.fetch.blocks import detect_block_or_empty
@@ -137,16 +136,17 @@ def _run_task(
         logger.info("queue.drain_stopped retailer=%s reason=%s", retailer_slug, reason)
         return _STOP
 
-    # Security review M2: robots.txt admission, checked for THIS
-    # task's actual path, before every single fetch -- not just once
-    # per retailer per tick.
-    parsed_url = urlparse(url)
-    path = parsed_url.path + (f"?{parsed_url.query}" if parsed_url.query else "")
-    robots_check = robots_gate.admits(
-        retailer_slug=retailer_slug, base_url=base_url, path=path or "/",
-        fetcher=fetcher, egress=egress, user_agent=user_agent, timeout_s=timeout_s,
-        allowed_hosts=allowed_hosts, resolver=resolver,
-    )
+    page_type = PageType(page_type_value)
+    request = adapter.build_request(_QueuedTask(task_id, url, page_type, params))
+
+    # Security review M2: robots.txt admission before every fetch, judged on
+    # the endpoint really requested (e.g. Shopify's .js), not the queued page.
+    robots = {
+        "retailer_slug": retailer_slug, "fetcher": fetcher, "egress": egress,
+        "user_agent": user_agent, "timeout_s": timeout_s,
+        "allowed_hosts": allowed_hosts, "resolver": resolver,
+    }
+    robots_check = robots_gate.admits_url(request.url, **robots)
     if not robots_check.allowed:
         cur.execute(
             "UPDATE crawl_tasks SET status = 'SKIPPED_ROBOTS', finished_at = %s WHERE id = %s",
@@ -162,9 +162,6 @@ def _run_task(
         return _NOT_FETCHED
 
     cur.execute("UPDATE crawl_tasks SET status = 'LEASED' WHERE id = %s", (task_id,))
-    page_type = PageType(page_type_value)
-    task = _QueuedTask(task_id, url, page_type, params)
-    request = adapter.build_request(task)
 
     try:
         # Security review M3: SSRF guard on both the request URL and
@@ -172,6 +169,7 @@ def _run_task(
         response = fetch_safely(
             fetcher, request, egress, user_agent, timeout_s,
             allowed_hosts=allowed_hosts, resolver=resolver,
+            may_fetch=lambda target: robots_gate.admits_url(target, **robots).allowed,
         )
     except UnsafeUrlError as exc:
         cur.execute(
@@ -361,7 +359,7 @@ def drain_retailer_queue(
 
     for _ in range(max_tasks):
         if should_stop():
-            logger.warning("queue.drain_stopped retailer=%s reason=tick_deadline", retailer_slug)
+            logger.warning("queue.drain_stopped retailer=%s reason=deadline_or_refusal", retailer_slug)
             break
         due_at = clock.now()
         cur.execute(

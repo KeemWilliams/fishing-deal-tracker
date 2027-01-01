@@ -46,7 +46,9 @@ def connect() -> Iterator["psycopg.Connection"]:
     try:
         conn = psycopg.connect(url, connect_timeout=10)
     except Exception as exc:  # noqa: BLE001
-        raise DatabaseUnavailable(f"could not connect: {exc}") from exc
+        # libpq quotes parts of a malformed connection string, password
+        # included, so only the type is kept: no message and no chained cause.
+        raise DatabaseUnavailable(f"DATABASE_UNAVAILABLE: {type(exc).__name__}") from None
 
     conn._fpt_owned = True
     try:

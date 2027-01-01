@@ -1,26 +1,41 @@
 ---
-import type { RetailerMeta } from '../lib/types';
-import { formatDay } from '../lib/format';
+// Always open, so a #stores link from any page lands on the list itself.
+import { storeStatus, type StoreRow } from '../lib/stores';
+import { BASE_URL } from '../lib/site-config';
 
 interface Props {
-  retailers: RetailerMeta[];
+  rows: StoreRow[];
 }
 
-const { retailers } = Astro.props;
-const behind = retailers.filter((r) => r.stale).length;
-
-function note(store: RetailerMeta): string {
-  if (!store.last_successful_fetch_at) return 'Not checked yet';
-  const day = formatDay(store.last_successful_fetch_at);
-  return store.stale ? `Behind, last checked ${day}` : `Checked ${day}`;
-}
+const { rows } = Astro.props;
+const inFeed = rows.filter((r) => r.inFeed);
+const unchecked = inFeed.filter((r) => r.stale).length;
 ---
 
-<details class="health" id="stores">
-  <summary>Store checks: {retailers.length - behind} up to date, {behind} behind</summary>
+<section class="health" id="stores" tabindex="-1" aria-labelledby="stores-title">
+  <h2 id="stores-title">Stores</h2>
+  <p>{inFeed.length - unchecked} up to date, {unchecked} not checked last time. Numbers are products on sale.</p>
   <ul>
-    {retailers.map((store) => (
-      <li><span>{store.name}</span><span>{note(store)}</span></li>
+    {rows.map((row) => (
+      <li>
+        <div>
+          <span class="store-name">{row.name}</span>
+          <span class="store-note">{storeStatus(row).note}</span>
+        </div>
+        <div class="store-links">
+          {row.top > 0 && (
+            <a href={`${BASE_URL}?store=${encodeURIComponent(row.slug)}`} data-testid={`store-top-${row.slug}`}>
+              <span class="sr-only">{row.name}: </span>{row.top} at 50%+<span class="sr-only"> off</span>
+            </a>
+          )}
+          {row.mid > 0 && (
+            <a href={`${BASE_URL}under-50/?store=${encodeURIComponent(row.slug)}`} data-testid={`store-mid-${row.slug}`}>
+              <span class="sr-only">{row.name}: </span>{row.mid} at 30-49%<span class="sr-only"> off</span>
+            </a>
+          )}
+          {storeStatus(row).noDeals && <span class="store-note">No deals today</span>}
+        </div>
+      </li>
     ))}
   </ul>
-</details>
+</section>

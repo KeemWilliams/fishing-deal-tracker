@@ -6,9 +6,11 @@ import { IMAGE_HOSTS } from '../lib/safe-url';
 interface Props {
   title?: string;
   description?: string;
+  /** List pages hold the store section themselves. */
+  storesHref?: string;
 }
 
-const { title, description = SITE_TAGLINE } = Astro.props;
+const { title, description = SITE_TAGLINE, storesHref = `${BASE_URL}#stores` } = Astro.props;
 const pageTitle = title ? `${title} | ${SITE_NAME}` : SITE_NAME;
 // GitHub Pages ignores public/_headers, so the policy travels in the page.
 // Left off in dev, where Astro injects inline styles and scripts.
@@ -45,7 +47,7 @@ const csp = [
         <a class="name" href={BASE_URL}>{SITE_NAME}</a>
         <nav aria-label="Primary">
           <a class="nav-deals" href={BASE_URL}>Deals</a>
-          <a href={`${BASE_URL}#stores`}>Stores</a>
+          <a href={storesHref}>Stores</a>
           <a href={`${BASE_URL}how-we-verify/`}>How we check</a>
         </nav>
       </div>
