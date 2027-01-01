@@ -22,5 +22,9 @@ export default defineConfig({
   build: { inlineStylesheets: 'never' },
   vite: {
     plugins: [tailwindcss()],
+    // Vite 8 defaults to newer browsers and rewrites media queries to range
+    // syntax, which Safari below 16.4 ignores. Safari 16.0 keeps min/max-width;
+    // the other targets are the first with oklch(), so colours stay as written.
+    build: { cssTarget: ['chrome111', 'edge111', 'firefox113', 'safari16'] },
   },
 });
