@@ -11,17 +11,27 @@ Design reference: `knowledge/architecture/fishing-price-tracker-mvp-architecture
 
 - Astro (static output)
 - Tailwind CSS v4
-- No client-side framework. Every card is rendered at build time; `public/scripts/list.js` searches,
-  filters, sorts and pages them (the matching and wording are pure functions in `list-logic.js`,
-  which vitest runs directly), `back.js` returns a product page to the list it came from, `images.js` handles broken photos and `feed-status.js` watches for a
-  stale feed.
+- No client-side framework. `src/scripts/list-logic.ts` holds the list's filtering, sorting, URL
+  state, wording and card markup as pure functions: the build renders the first list with it, the
+  browser (`src/scripts/list.ts`) re-renders with it from `/list.json`, and vitest runs it directly.
+  `src/lib/list-data.ts` builds that file (one record per product). `public/scripts/` holds
+  `list-head.js`, `back.js`, `images.js` (broken photos) and `feed-status.js` (stale feed).
+
+Quick look, saved items and share links (`src/scripts/quick-look.ts`, `look-logic.ts`, `saved.ts`):
+
+- `history/<slug>.json` is written at build time for each product page (`src/lib/history-data.ts`) and fetched when
+  the quick look opens.
+- The panel's chart uses only the store, option and condition behind the card's price. The product page chart still
+  shows the lowest price per day across stores, and says so.
+- Saved items are kept in `localStorage` under `tackle-deals:saved`. Nothing is sent anywhere.
+- `#p=<item id>` opens that deal on a list page. `?saved=1` is the saved view.
 
 ## Running locally
 
 ```bash
 npm install
 npm run dev      # http://localhost:4321
-npm run build    # astro check && astro build -> dist/
+npm run build    # astro check && astro build -> dist/, then fails if a page has no CSP
 npm run preview
 ```
 
@@ -93,7 +103,7 @@ deployment misconfiguration, not a site bug.
 
 - Product page history table is a plain HTML table (not a chart). Fine for MVP; a chart is an
   enhancement.
-- Each list page renders every card into its HTML and shows 48 at a time. With thousands of products,
-  move to a JSON index.
+- Each list page renders every card into its HTML (so it works without scripts); with scripts it
+  shows 48 at a time from `/list.json`. With thousands of products, cap the HTML.
 - The client-side stale-feed poll (`public/scripts/feed-status.js`) only runs when
   `PUBLIC_FEED_BASE_URL` is set (i.e., never in local/sample mode) — this is intentional, not a bug.

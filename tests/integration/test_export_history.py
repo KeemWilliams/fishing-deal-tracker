@@ -26,8 +26,8 @@ from ._harness import (
     seed_seller,
 )
 
-STORE = "fishingonline"
-HOST = "https://www.fishingonline.com"
+STORE = "discounttackle"
+HOST = "https://discounttackle.com"
 DISABLED = "tackle_warehouse"
 
 

@@ -25,6 +25,7 @@ export default defineConfig({
     // Vite 8 defaults to newer browsers and rewrites media queries to range
     // syntax, which Safari below 16.4 ignores. Safari 16.0 keeps min/max-width;
     // the other targets are the first with oklch(), so colours stay as written.
-    build: { cssTarget: ['chrome111', 'edge111', 'firefox113', 'safari16'] },
+    // The CSP allows no inline script, so no bundle is ever small enough to inline.
+    build: { assetsInlineLimit: 0, cssTarget: ['chrome111', 'edge111', 'firefox113', 'safari16'] },
   },
 });

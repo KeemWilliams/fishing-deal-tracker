@@ -11,6 +11,7 @@ import pytest
 from fpt.export import runner
 from fpt.export.storage import LocalStorage
 
+from tests._paused import unpause
 from tests.integration._fresh_db import template_db  # noqa: F401
 from tests.integration._offline_day import (
     PAGES, private_db, export_deals, export_second_tier_deals, handle_of, shopify_products,
@@ -22,10 +23,16 @@ pytestmark = pytest.mark.real_pages
 STORES = list(PAGES)
 
 
+@pytest.fixture(autouse=True)
+def _paused_stores_on(monkeypatch):
+    unpause(monkeypatch)
+
+
 @pytest.fixture(scope="module")
 def day(template_db):
     """The day runs once; every test below reads its result."""
     with pytest.MonkeyPatch.context() as monkeypatch, private_db(template_db, monkeypatch) as conn:
+        unpause(monkeypatch)
         summaries = two_runs(monkeypatch, STORES)
         yield {"summaries": summaries, "deals": export_deals(conn),
                "second": export_second_tier_deals(conn), "conn": conn}

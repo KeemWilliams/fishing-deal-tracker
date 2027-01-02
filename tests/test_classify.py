@@ -80,6 +80,28 @@ CASES = [
     ("Plano Rod Case", "", "other"),
     ("Monthly Mystery Box", "", "other"),
     ("Perch Color Fish Scale Swimbait", "", "soft_bait"),
+    # Rod-building parts are not finished rods or clothing.
+    ("OEM Casting Guide", "Rod Guides", "other"),
+    ("RingLock Micro Tops", "Tip Tops", "other"),
+    ("Phenix Spinning Rod Blanks", "Rod Blanks", "other"),
+    ("Nylon Rod Winding Thread", "Thread", "other"),
+    ("Fly Rod Building DVD", "Books, Videos & How-To Media", "other"),
+    ("Silicone Snap in Winding Check", "Winding Checks", "other"),
+    ("EVA Rear Grip for Fly Rod", "Grips", "other"),
+    ("Rubber Butt Cap", "Grips", "other"),
+    ("Aluminum End Cap", "", "other"),
+    ("Rod Butt Caps", "Butt Caps & Gimbals", "other"),
+    ("Fishing Rod Holder Skort", "Skorts", "apparel"),
+    ("Active Breeze Skort", "Skorts", "apparel"),
+    ("Conventional Jigging Rods", "Fishing Rods", "rod"),
+    # PowerPro's braid is listed under the bare brand name.
+    ("PowerPro", "", "line"),
+    ("Power Pro", None, "line"),
+    ("PowerPro", "Accessories", "other"),
+    ("PowerPro", "Hats", "apparel"),
+    ("PowerPro Scissors", "", "tools"),
+    ("PowerPro Hat", "", "apparel"),
+    ("PowerPro Tackle Bag", "", "tackle_storage"),
 ]
 
 
@@ -88,6 +110,6 @@ def test_classify(name, product_type, expected):
     assert classify(name, product_type) == expected
 
 
-@pytest.mark.parametrize("name", ["Megabass Mag Draft", "PowerPro", "", None])
+@pytest.mark.parametrize("name", ["Megabass Mag Draft", "PowerPro Maxcuatro", "", None])
 def test_unrecognised_is_none_not_a_guess(name):
     assert classify(name) is None

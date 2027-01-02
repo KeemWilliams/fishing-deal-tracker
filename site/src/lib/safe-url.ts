@@ -47,6 +47,7 @@ const RETAILER_ALLOWED_HOSTS: Readonly<Record<string, readonly string[]>> = {
   thornebros: ['www.thornebros.com'],
   paddleva: ['paddleva.com'],
   mossycreek: ['mossycreekflyfishing.com'],
+  mudhole: ['mudhole.com'],
 };
 
 /**

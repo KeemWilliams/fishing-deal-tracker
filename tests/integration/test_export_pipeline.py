@@ -43,7 +43,7 @@ def _uid() -> str:
 
 
 def _seed_deal_scenario(db):
-    """Seeds one product/variant on the fishingonline retailer (already
+    """Seeds one product/variant on the discounttackle retailer (already
     present from migration 012_seed_retailers) with three ACTIVE deals --
     one per lane -- plus one CANDIDATE deal that must never be exported.
     All names/slugs are uuid-suffixed so this is collision-safe against
@@ -55,7 +55,7 @@ def _seed_deal_scenario(db):
     uid = _uid()
     now = datetime.now(timezone.utc)
 
-    retailer_id = get_retailer_id(cur, "fishingonline")
+    retailer_id = get_retailer_id(cur, "discounttackle")
     brand_id = seed_brand(cur, f"ExportTestBrand-{uid}")
     seller_id = seed_seller(
         cur, retailer_id=retailer_id, seller_key=f"export_seller_{uid}", seller_type="FIRST_PARTY",
@@ -73,11 +73,11 @@ def _seed_deal_scenario(db):
     )
     crawl_task_id = seed_crawl_task(
         cur, retailer_id=retailer_id, kind="CONFIRM", page_type="PRODUCT",
-        url=f"https://www.fishingonline.com/{uid}", dedupe_key=f"dedupe-{uid}",
+        url=f"https://discounttackle.com/{uid}", dedupe_key=f"dedupe-{uid}",
     )
 
     # No harness helper exists for fetch_log/tick_runs -- seeded directly so
-    # fishingonline reads as recently-fetched (not stale) for the
+    # discounttackle reads as recently-fetched (not stale) for the
     # integrity-gate tests below. Without this, meta.build_retailer_meta
     # would see last_successful_fetch_at = NULL for every retailer in a
     # fresh database and the "all retailers stale" gate would always fire.
@@ -101,7 +101,7 @@ def _seed_deal_scenario(db):
             cur,
             retailer_id=retailer_id,
             retailer_sku=f"sku-{uuid.uuid4().hex[:8]}",
-            url=f"https://www.fishingonline.com/deal/{uid}",
+            url=f"https://discounttackle.com/deal/{uid}",
             title_raw="Export Test Rod",
             variant_label_raw="7'6\" Medium",
             attributes_raw={},
@@ -154,7 +154,7 @@ def _seed_deal_scenario(db):
     # ACTIVE deals above.
     candidate_listing_id = seed_listing(
         cur, retailer_id=retailer_id, retailer_sku=f"sku-{uuid.uuid4().hex[:8]}",
-        url=f"https://www.fishingonline.com/candidate/{uid}", title_raw="Export Test Rod",
+        url=f"https://discounttackle.com/candidate/{uid}", title_raw="Export Test Rod",
         variant_label_raw="7'6\" Medium", attributes_raw={}, attributes_norm={}, gtin14=[],
         unit_count=None, variant_id=variant_id, variant_key_observed=f"vk-{uid}", match_status="manual",
     )
@@ -307,7 +307,7 @@ class TestStalenessGateReadsCrawlTasksNotOnlyFetchLog:
     def test_recent_crawl_task_with_no_fetch_log_row_is_not_stale(self, db):
         uid = _uid()
         cur = db.cursor()
-        retailer_id = get_retailer_id(cur, "fishingonline")
+        retailer_id = get_retailer_id(cur, "discounttackle")
         now = datetime.now(timezone.utc)
 
         # Deliberately NO fetch_log/tick_runs row -- only a crawl_tasks row,
@@ -317,16 +317,16 @@ class TestStalenessGateReadsCrawlTasksNotOnlyFetchLog:
             INSERT INTO crawl_tasks (retailer_id, kind, priority, page_type, url, dedupe_key, status, outcome, finished_at)
             VALUES (%s, 'DISCOVERY', 30, 'CLEARANCE_LISTING', %s, %s, 'DONE', 'OK', %s)
             """,
-            (retailer_id, f"https://www.fishingonline.com/staleness-test/{uid}", f"staleness-test-{uid}", now),
+            (retailer_id, f"https://discounttackle.com/staleness-test/{uid}", f"staleness-test-{uid}", now),
         )
 
         rows = queries.fetch_retailer_rows(db)
-        row = next(r for r in rows if r["slug"] == "fishingonline")
+        row = next(r for r in rows if r["slug"] == "discounttackle")
         assert row["last_successful_fetch_at"] is not None
         assert (now - row["last_successful_fetch_at"]).total_seconds() < 60
 
         meta, _, _ = build_export_documents(db, generated_at=now)
-        retailer_meta = next(r for r in meta["retailers"] if r["slug"] == "fishingonline")
+        retailer_meta = next(r for r in meta["retailers"] if r["slug"] == "discounttackle")
         assert retailer_meta["stale"] is False
         assert retailer_meta["health"] != "DEGRADED" or retailer_meta.get("stale") is False
 

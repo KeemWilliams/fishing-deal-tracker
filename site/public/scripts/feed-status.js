@@ -16,7 +16,11 @@
   function showStale(generatedAt) {
     if (!text) return;
     banner.hidden = false;
-    text.textContent = `The last full check was ${new Date(generatedAt).toLocaleString()}. Confirm the price at the store before you buy.`;
+    text.textContent = `The last full check was ${new Date(generatedAt).toLocaleString('en-US', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'America/New_York',
+    })} ET. Confirm the price at the store before you buy.`;
   }
 
   function showError() {

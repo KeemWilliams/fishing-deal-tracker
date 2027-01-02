@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._paused import unpause
 from tests.integration._fresh_db import fresh_db, template_db  # noqa: F401
 from tests.integration._offline_day import export_deals, export_second_tier_deals, two_runs
 
@@ -41,6 +42,7 @@ def test_migration_023_is_idempotent(fresh_db):
 
 
 def test_each_store_publishes_its_deals(fresh_db, monkeypatch):
+    unpause(monkeypatch)
     bodies = {key: (FIXTURES / slug / "collection.json").read_bytes()
               for slug, key in KEYS.items()}
     summaries = two_runs(monkeypatch, list(KEYS), bodies=bodies)

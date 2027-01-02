@@ -139,7 +139,8 @@ retailers:
     name: "Fishing Online"
     base_url: "https://www.fishingonline.com"
     adapter_slug: fishingonline
-    enabled: true
+    # Paused 2027-01-01: store terms restrict automated access; permission to be requested.
+    enabled: false
     allowed_hosts: [www.fishingonline.com]
     stealth_approved: false
     policy: *conservative_policy
@@ -416,7 +417,8 @@ retailers:
     name: "Thorne Bros"
     base_url: "https://www.thornebros.com"
     adapter_slug: thornebros
-    enabled: true
+    # Paused 2027-01-01: store terms restrict automated access; permission to be requested.
+    enabled: false
     allowed_hosts: [www.thornebros.com]
     stealth_approved: false
     policy: *conservative_policy
@@ -428,7 +430,8 @@ retailers:
     name: "Mossy Creek Fly Fishing"
     base_url: "https://mossycreekflyfishing.com"
     adapter_slug: mossycreek
-    enabled: true
+    # Paused 2027-01-01: store terms restrict automated access; permission to be requested.
+    enabled: false
     allowed_hosts: [mossycreekflyfishing.com]
     stealth_approved: false
     policy: *conservative_policy
@@ -442,6 +445,19 @@ retailers:
     adapter_slug: paddleva
     enabled: true
     allowed_hosts: [paddleva.com]
+    stealth_approved: false
+    policy: *conservative_policy
+    egress: {mode: DIRECT, proxy_url_env: null, api_key_env: null}
+    user_agent_profile: identified
+    tracked_url_cap: 2500
+
+  # --- Added 2027-01-01: Mud Hole, rod-building supplies (migration 027) ---
+  - slug: mudhole
+    name: "Mud Hole"
+    base_url: "https://mudhole.com"
+    adapter_slug: mudhole
+    enabled: true
+    allowed_hosts: [mudhole.com]
     stealth_approved: false
     policy: *conservative_policy
     egress: {mode: DIRECT, proxy_url_env: null, api_key_env: null}

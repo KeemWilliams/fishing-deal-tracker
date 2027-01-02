@@ -92,13 +92,13 @@ def test_the_page_book_finds_the_same_verified_references(fresh_db, monkeypatch)
     # The same variant, listed by another store.
     fresh_db.execute(
         "INSERT INTO sellers (retailer_id, seller_key, seller_type) "
-        "SELECT id, 'other', 'FIRST_PARTY' FROM retailers WHERE slug = 'fishingonline'")
+        "SELECT id, 'other', 'FIRST_PARTY' FROM retailers WHERE slug = 'rodlocker'")
     fresh_db.execute(
         "INSERT INTO listings (retailer_id, retailer_sku, url, title_raw, variant_label_raw, "
         "attributes_raw, attributes_norm, variant_key_observed, unit_count, variant_id, match_status) "
-        "SELECT r.id, 'elsewhere', 'https://www.fishingonline.com/p', title_raw, variant_label_raw, "
+        "SELECT r.id, 'elsewhere', 'https://rodlocker.com/p', title_raw, variant_label_raw, "
         "'{}', '{}', variant_key_observed, unit_count, variant_id, 'manual' FROM listings l, retailers r "
-        "WHERE r.slug = 'fishingonline' AND l.retailer_sku = 'SKU21'")
+        "WHERE r.slug = 'rodlocker' AND l.retailer_sku = 'SKU21'")
     fresh_db.execute(
         "UPDATE listings SET match_status = 'manual' WHERE retailer_sku = 'SKU21'")
     fresh_db.execute(

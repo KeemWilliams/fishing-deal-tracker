@@ -26,6 +26,8 @@ export interface Card {
   soldOut: boolean;
   verified: boolean;
   search: string;
+  /** The deal the headline price, store and link come from. */
+  rep: Deal;
 }
 
 export function knownBrand(brand: string | null | undefined): string | null {
@@ -54,7 +56,8 @@ function toCard(deals: Deal[]): Card {
   const listed = open.length > 0 ? open : deals;
   const name = tidyCaps(displayProductName(deal.product_name, deal.product_slug));
   const brand = knownBrand(deal.brand);
-  const stores = Array.from(new Set(listed.map((d) => d.retailer_slug)));
+  // The store behind the price comes first: it is the one named and linked.
+  const stores = Array.from(new Set([deal, ...listed].map((d) => d.retailer_slug)));
   const variants = new Set(listed.map((d) => d.variant_pub_id)).size;
 
   const label = variantName(deal.variant_label);
@@ -70,6 +73,7 @@ function toCard(deals: Deal[]): Card {
   const image = [deal, ...listed].map((d) => safeImageUrl(d.image_url)).find(Boolean) ?? null;
 
   return {
+    rep: deal,
     slug: deal.product_slug,
     name,
     brand,

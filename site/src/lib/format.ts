@@ -1,3 +1,4 @@
+import { dayLabel, ZONE } from './day';
 import type { Category, Condition, Deal } from './types';
 
 export function formatCents(cents: number | null | undefined): string {
@@ -22,7 +23,8 @@ const RELATIVE_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ['minute', 60],
 ];
 
-const relativeFormatter = new Intl.RelativeTimeFormat('en-US', { numeric: 'auto' });
+// "1 day ago", never "yesterday": the gap is hours counted, which can cross two calendar days.
+const relativeFormatter = new Intl.RelativeTimeFormat('en-US', { numeric: 'always' });
 
 /** "3 hours ago" style label for last-checked timestamps. */
 export function formatRelativeTime(isoString: string, now: Date = new Date()): string {
@@ -47,13 +49,12 @@ export function formatAbsoluteTime(isoString: string): string {
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return 'unknown time';
   // No `timeZoneName` option here: it renders inconsistently (or throws)
-  // across ICU builds. "UTC" is stated explicitly instead since these
-  // timestamps come straight from the feed in UTC.
+  // across ICU builds, so the zone is written out.
   return `${date.toLocaleString('en-US', {
     dateStyle: 'medium',
     timeStyle: 'short',
-    timeZone: 'UTC',
-  })} UTC`;
+    timeZone: ZONE,
+  })} ET`;
 }
 
 const CONDITION_LABELS: Record<Condition, string> = {
@@ -200,11 +201,7 @@ export function tidyCaps(name: string): string {
   return name.replace(/(?<![A-Z0-9])(?:[A-Z][A-Z'\u2019]{3,}|TEE|HAT|CAP|ROD)(?![A-Z0-9])/g, (word) => word.charAt(0) + word.slice(1).toLowerCase());
 }
 
-export function formatDay(isoString: string): string {
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return 'unknown date';
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-}
+export const formatDay = dayLabel;
 
 /** What today's discounts are measured against, worked out from the deals themselves. */
 export function comparisonLine(deals: Deal[]): string | null {

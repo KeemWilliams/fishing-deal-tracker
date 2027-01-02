@@ -7,10 +7,13 @@ import { formatCents, formatDay } from '../lib/format';
 
 interface Props {
   history: ProductHistoryPoint[];
+  /** Unique on the page, for the shading pattern. */
+  id: string;
 }
 
 const { days, mixed } = dailyLow(Astro.props.history);
-const { path, high, low, first, last, gaps } = chartShape(days);
+const { path, high, low, first, last, gaps, blanks } = chartShape(days);
+const hatch = `hatch-${Astro.props.id}`;
 const label = `Price history from ${formatCents(first.cents)} to ${formatCents(last.cents)} over the tracked period.`;
 ---
 
@@ -21,11 +24,15 @@ const label = `Price history from ${formatCents(first.cents)} to ${formatCents(l
     <span>{`Low ${formatCents(low)}`}</span>
   </p>
   <svg viewBox={`0 0 ${CHART.width} ${CHART.height}`} class="spark" role="img" aria-label={label} preserveAspectRatio="none">
+    {gaps && (
+      <defs><pattern id={hatch} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6"></rect><line x1="0" y1="0" x2="0" y2="6"></line></pattern></defs>
+    )}
+    {blanks.map((b) => <rect class="blank" x={b.x} y="0" width={b.width} height={CHART.height} fill={`url(#${hatch})`}></rect>)}
     <path d={path} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"></path>
   </svg>
   <p class="chart-dates">
     <span>{formatDay(first.date)}</span>
     <span>{formatDay(last.date)}</span>
   </p>
-  {gaps && <p class="chart-note">Breaks in the line are days we did not check.</p>}
+  {gaps && <p class="chart-note">Breaks in the line, shaded, are days we did not check.</p>}
 </div>

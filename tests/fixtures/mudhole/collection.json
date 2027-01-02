@@ -1,0 +1,228 @@
+{
+ "products": [
+  {
+   "id": 9001,
+   "title": "Sample Maker Guide Set",
+   "handle": "sample-maker-guide-set",
+   "vendor": "Sample Maker",
+   "product_type": "Rod Guides",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/9001.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 90010,
+     "sku": "SYN9001",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "12.00",
+     "compare_at_price": "48.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 9002,
+   "title": "Sample Maker Single Guide",
+   "handle": "sample-maker-single-guide",
+   "vendor": "Sample Maker",
+   "product_type": "Rod Guides",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/9002.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 90020,
+     "sku": "SYN9002",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "0.60",
+     "compare_at_price": "2.40",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 9003,
+   "title": "Sample Maker Heavy Butt Cap",
+   "handle": "sample-maker-heavy-butt-cap",
+   "vendor": "Sample Maker",
+   "product_type": "Grips",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/9003.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 90030,
+     "sku": "SYN9003",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "14.00",
+     "compare_at_price": "40.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 9004,
+   "title": "Sample Maker Spinning Rod Blank",
+   "handle": "sample-maker-spinning-rod-blank",
+   "vendor": "Sample Maker",
+   "product_type": "Rod Blanks",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/9004.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 90040,
+     "sku": "SYN9004",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "60.00",
+     "compare_at_price": "150.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 9005,
+   "title": "Sample Maker Casting Rod",
+   "handle": "sample-maker-casting-rod",
+   "vendor": "Sample Maker",
+   "product_type": "Fishing Rods",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/9005.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 90050,
+     "sku": "SYN9005",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "80.00",
+     "compare_at_price": "180.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 9006,
+   "title": "Sample Maker Fly Rod Wrapping Thread",
+   "handle": "sample-maker-fly-rod-wrapping-thread",
+   "vendor": "Sample Maker",
+   "product_type": "Thread",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/9006.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 90060,
+     "sku": "SYN9006",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "39.00",
+     "compare_at_price": "60.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 9007,
+   "title": "Sample Maker Logo Hat",
+   "handle": "sample-maker-logo-hat",
+   "vendor": "Sample Maker",
+   "product_type": "Hats",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/9007.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 90070,
+     "sku": "SYN9007",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "5.00",
+     "compare_at_price": "30.00",
+     "available": true
+    }
+   ]
+  },
+  {
+   "id": 9008,
+   "title": "Sample Maker Active Skort",
+   "handle": "sample-maker-active-skort",
+   "vendor": "Sample Maker",
+   "product_type": "Skorts",
+   "options": [
+    {
+     "name": "Title"
+    }
+   ],
+   "images": [
+    {
+     "src": "https://cdn.shopify.com/9008.jpg"
+    }
+   ],
+   "variants": [
+    {
+     "id": 90080,
+     "sku": "SYN9008",
+     "title": "Default Title",
+     "option1": "Default Title",
+     "price": "20.00",
+     "compare_at_price": "70.00",
+     "available": true
+    }
+   ]
+  }
+ ]
+}

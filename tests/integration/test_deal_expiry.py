@@ -21,9 +21,9 @@ from tests.integration._harness import (
 def _seed_deal(conn, *, seen_hours_ago: float, status: str = "ACTIVE", detected_hours_ago: float | None = None) -> int:
     cur = conn.cursor()
     uid = uuid.uuid4().hex[:10]
-    url = f"https://www.fishingonline.com/{uid}"
+    url = f"https://discounttackle.com/{uid}"
     observed_at = datetime.now(timezone.utc) - timedelta(hours=seen_hours_ago)
-    retailer_id = get_retailer_id(cur, "fishingonline")
+    retailer_id = get_retailer_id(cur, "discounttackle")
     _, variant_id = seed_product_variant(
         cur, brand_id=seed_brand(cur, f"Brand-{uid}"), slug=f"rod-{uid}", category="rod",
         model_key=f"m-{uid}", variant_key=f"vk-{uid}", label="7ft",
@@ -84,11 +84,11 @@ def test_tick_expires_at_36_hours(fresh_db, monkeypatch):
 def test_blocked_store_does_not_extend_old_deals(fresh_db, monkeypatch):
     old = _seed_deal(fresh_db, seen_hours_ago=40)
     monkeypatch.setattr(cli_module, "_enabled_retailers", lambda: [{
-        "slug": "fishingonline", "base_url": "https://www.fishingonline.com",
-        "allowed_hosts": ["www.fishingonline.com"], "policy": {"min_delay_s": 0.001, "jitter_s": 0},
+        "slug": "discounttackle", "base_url": "https://discounttackle.com",
+        "allowed_hosts": ["discounttackle.com"], "policy": {"min_delay_s": 0.001, "jitter_s": 0},
     }])
     monkeypatch.setattr(cli_module, "_discovery_pages_for", lambda slug, **_: [
-        {"page_type": "CLEARANCE_LISTING", "url": "https://www.fishingonline.com/c.html"}
+        {"page_type": "CLEARANCE_LISTING", "url": "https://discounttackle.com/c.html"}
     ])
 
     class _Blocked:

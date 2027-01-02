@@ -8,6 +8,9 @@ import ListPage from './ListPage.astro';
 import ProductPage, { getStaticPaths } from '../pages/p/[slug].astro';
 import NotFound from '../pages/404.astro';
 import HowWeVerify from '../pages/how-we-verify.astro';
+import { GET as listJson } from '../pages/list.json';
+import { GET as historyJson, getStaticPaths as historyPaths } from '../pages/history/[slug].json';
+import Privacy from '../pages/privacy.astro';
 import type { Deal } from '../lib/types';
 
 const generated_at = '2026-12-31T00:00:00Z';
@@ -135,15 +138,25 @@ describe('list pages', () => {
       expect(row(name)).toContain('Couldn\u2019t check last time');
       expect(row(name)).not.toContain('No deals today');
     }
-    expect(row('Stale With Deals')).toContain('Last good check Dec 20');
+    expect(row('Stale With Deals')).toContain('Last good check Dec 19');
     expect(row('Stale With Deals')).toContain('?store=thornebros');
     expect(row('Never Read')).not.toContain('Last good check');
   });
 
-  it('hides a store with no deals on this list from the filter', async () => {
+  it('lists every deal without scripts, with working links and no dead controls', async () => {
     const html = await list('top');
-    expect(html).toMatch(/<label class="store" data-none[^>]*hidden[^>]*>\s*<input[^>]*value="penn"/);
-    expect(html).not.toMatch(/<label class="store" data-none[^>]*>\s*<input[^>]*value="rodlocker"/);
+    expect(html.match(/data-testid="deal-card"/g)).toHaveLength(4);
+    expect(html).toContain('href="/p/alpha/"');
+    expect(html).toContain('href="https://rodlocker.com/products/alpha"');
+    // Save controls are there for scripts and hidden without them; the quick look is closed.
+    const buttons = html.match(/<button[^>]*(data-save|id="saved-open")[^>]*>/g)!;
+    expect(buttons).toHaveLength(5);
+    for (const button of buttons) expect(button).toContain('needs-js');
+    expect(html).toMatch(/<dialog id="look"(?![^>]*\sopen)/);
+  });
+
+  it('warns on a card whose store check is behind', async () => {
+    expect(await list('top')).toContain('Store check behind. Last good check Dec 19');
   });
 
   it('shows the store section open, with counts linked to a filtered list', async () => {
@@ -158,6 +171,50 @@ describe('list pages', () => {
     expect(html).toContain('href="/p/beta/"');
     expect(html).not.toContain('href="/p/gamma/"');
     expect(html).toContain('href="https://rodlocker.com/products/gamma"');
+  });
+});
+
+describe('list data', () => {
+  it('has one record per product on both lists, with evidence from its history', async () => {
+    const data = await (await listJson()).json();
+    const byId = Object.fromEntries(data.items.map((i: { id: string }) => [i.id, i]));
+    expect(Object.keys(byId).sort()).toEqual(['alpha', 'beta', 'delta', 'epsilon', 'gamma', 'zeta']);
+    expect(byId.alpha).toMatchObject({ tier: 'top', page: 1, ev: ['x'] });
+    expect(byId.gamma.tier).toBe('mid');
+    expect(byId.gamma.page).toBeUndefined();
+    expect(data.stores.find((s: { slug: string }) => s.slug === 'thornebros').stale).toBe(1);
+  });
+});
+
+describe('history files', () => {
+  it('has one per product page, with options, offers and history', async () => {
+    const paths = await historyPaths();
+    expect(paths.map((p) => p.params.slug).sort()).toEqual(['alpha', 'beta', 'epsilon', 'zeta']);
+    const file = await historyJson({ props: paths.find((p) => p.params.slug === 'zeta')!.props }).json();
+    expect(file.variants).toHaveLength(1);
+    expect(file.variants[0]).toMatchObject({ id: 'z1', label: 'Moved price' });
+    expect(file.variants[0].history).toEqual([
+      ['2026-12-29', 'rodlocker', 'NEW', 2000],
+      ['2026-12-30', 'rodlocker', 'NEW', 1449],
+    ]);
+    expect(file.variants[0].offers[0]).toMatchObject({ store: 'rodlocker', tier: 'top', pct: 53, pay: 2000 });
+  });
+
+  it('tells the list which option and condition the price belongs to', async () => {
+    const data = await (await listJson()).json();
+    const byId = Object.fromEntries(data.items.map((i: { id: string }) => [i.id, i]));
+    expect(byId.zeta).toMatchObject({ v: 'z1', g: 'NEW' });
+    expect(byId.gamma.v).toBeUndefined();
+  });
+});
+
+describe('privacy page', () => {
+  it('says what saving keeps, and where', async () => {
+    const html = await container.renderToString(Privacy);
+    expect(html).toContain('browser\'s storage on this device');
+    expect(html).toContain('We do not receive that list');
+    expect(html).toContain('Saved items live in this browser');
+    expect(html).toContain('could technically read your');
   });
 });
 
@@ -184,14 +241,14 @@ describe('product page', () => {
 
   it('does not promise price history it does not have', async () => {
     const html = await render('alpha');
-    expect(html).not.toContain('<svg');
+    expect(html).not.toContain('class="spark"');
     expect(html).not.toMatch(/<meta name="description"[^>]*history/i);
   });
 
   it('says an unchanged price in words, dated from our first check', async () => {
     const html = await render('epsilon');
     expect(html).toContain('$14.49 every time we checked since Dec 29.');
-    expect(html).not.toContain('<svg');
+    expect(html).not.toContain('class="spark"');
     expect(html).toContain('Price history, last 90 days');
   });
 

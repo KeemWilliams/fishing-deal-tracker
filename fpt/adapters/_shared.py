@@ -190,6 +190,7 @@ FALLBACK_ALLOWED_HOSTS: dict[str, frozenset[str]] = {
     "thornebros": frozenset({"www.thornebros.com"}),
     "mossycreek": frozenset({"mossycreekflyfishing.com"}),
     "paddleva": frozenset({"paddleva.com"}),
+    "mudhole": frozenset({"mudhole.com"}),
 }
 
 

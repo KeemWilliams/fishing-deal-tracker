@@ -45,8 +45,10 @@ _RULES: tuple[tuple[str, str], ...] = (
             r"|float tubes?|pontoons?|anchors?|crates?|leash(?:es)?|coolers?|tumblers?|mugs?|drinkware|bottles?|decals?"
             r"|stickers?|gift cards?|attractants?|scents?|dyes?|glue|spare spools?"
             r"|towels?|flags?|straps?|accessor(?:y|ies)"),
+    # Rod-building parts: "Butt Cap" is not a cap to wear.
+    (OTHER, r"(?:butt|end) caps?"),
     (APPAREL, r"(?:t[- ]?)?shirts?|tees?|hoodies?|hoody|sweatshirts?|sweaters?|pullovers?|jerseys?"
-              r"|jackets?|parkas?|pants|shorts|bibs?|hats?|caps?|beanies?|visors?|socks?|buffs?"
+              r"|jackets?|parkas?|pants|shorts|skorts?|bibs?|hats?|caps?|beanies?|visors?|socks?|buffs?"
               r"|gaiters?|sunglasses|polarized glasses|apparel|clothing|headwear|rain ?(?:gear|suit)"),
     ("combo", r"(?:rod (?:&|and|/|\+) ?reel )?combos?|rod (?:&|and|/|\+) ?reel"
               r"|rod ?/ ?reel(?: sets?)?"),
@@ -102,6 +104,15 @@ _JIG_HEAD_RE = re.compile(r"\bjig[- ]?heads?\b")
 _SOFT_RE = re.compile(r"\b(?:soft|(?:paddle|shad)[- ]?tail)\b")
 _HARD_SWIMBAIT_RE = re.compile(r"\b(?:jointed|hard|glide|floating|sinking|slow sink)\b")
 _VAGUE_TYPE_RE = re.compile(r"\baccessor(?:y|ies)\b")
+# Store product types that hold rod-building parts and supplies. The names say
+# "rod" or "reel", but none of these is a finished one, blanks included.
+_ROD_PART_TYPE_RE = re.compile(
+    r"(?:rod )?(?:guides|blanks)|tip tops|reel seats|grips|winding checks|thread|ferrules"
+    r"|inlays|aluminum butts|finish brushes|equipment parts & upgrades"
+    r"|books, videos & how-to media"
+)
+# PowerPro lists its braid under the brand name alone. Only the whole name.
+_BRAND_ONLY_LINE_RE = re.compile(r"power ?pro")
 
 
 def _head_category(text: str) -> str | None:
@@ -134,6 +145,9 @@ def classify(name: str | None, product_type: str | None = None) -> str | None:
             return WADERS
     if by_name == APPAREL and _GARMENT_RE.search(title):
         return APPAREL
+    if _ROD_PART_TYPE_RE.fullmatch(kind):
+        # "Grips" also holds fish grips, which are tools.
+        return by_name if by_name in (STORAGE, TOOLS) else OTHER
     if _VAGUE_TYPE_RE.search(kind):
         # "Rod Accessories", "Accessories": only clothing, storage, tools and
         # waders are pulled out of it.
@@ -141,6 +155,8 @@ def classify(name: str | None, product_type: str | None = None) -> str | None:
     by_type = _head_category(kind)
 
     if by_type is None:
+        if _BRAND_ONLY_LINE_RE.fullmatch(" ".join((name or "").lower().split())):
+            return "line"
         return by_name
     if by_type == OTHER and by_name in _FROM_OTHER:
         return by_name

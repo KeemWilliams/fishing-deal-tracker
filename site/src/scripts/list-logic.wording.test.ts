@@ -1,32 +1,12 @@
-// The list page's pure logic lives in a plain browser script, so the same file
-// runs on the page and here.
+// Search and filter wording: the same module runs in the build, in the
+// browser and here.
 import { describe, expect, it } from 'vitest';
-import '../../public/scripts/list-logic.js';
-
-type Filters = {
-  q: string;
-  cat: string;
-  min: number;
-  max: number;
-  verified: boolean;
-  sold: boolean;
-  stores: string[];
-};
-
-const L = (globalThis as any).ListLogic;
+import * as L from './list-logic';
+import type { Filters } from './list-logic';
 
 const finds = (query: string, text: string) => L.matchesWords(L.indexWords(text), L.queryWords(query));
 
-const filters = (over: Partial<Filters> = {}): Filters => ({
-  q: '',
-  cat: 'all',
-  min: 50,
-  max: Infinity,
-  verified: false,
-  sold: false,
-  stores: [],
-  ...over,
-});
+const filters = (over: Partial<Filters> = {}): Filters => ({ ...L.defaults('top'), ...over });
 const names = { thornebros: 'Thorne Bros', rodlocker: 'Rod Locker' };
 
 describe('search', () => {
@@ -75,7 +55,7 @@ describe('search', () => {
 });
 
 describe('count line', () => {
-  const line = (n: number, over: Partial<Filters> = {}, tier = 'top') => L.countLine(n, filters(over), tier, names);
+  const line = (n: number, over: Partial<Filters> = {}, tier: L.Tier = 'top') => L.countLine(n, filters(over), tier, names);
 
   it('says the list when nothing is filtered', () => {
     expect(line(144)).toBe('144 products, 50% off or more');
@@ -83,8 +63,8 @@ describe('count line', () => {
   });
 
   it('reflects everything active', () => {
-    expect(line(9, { cat: 'reel', min: 70 })).toBe('9 reels, 70% off or more');
-    expect(line(1, { cat: 'rod', max: 10000, stores: ['thornebros'], q: 'lews' })).toBe(
+    expect(line(9, { cats: ['reel'], min: 70 })).toBe('9 reels, 70% off or more');
+    expect(line(1, { cats: ['rod'], max: 10000, stores: ['thornebros'], q: 'lews' })).toBe(
       '1 rod, 50% off or more, under $100, at Thorne Bros, matching \u201clews\u201d'
     );
     expect(line(0, { min: 40, stores: ['thornebros', 'rodlocker'], verified: true, sold: true }, 'mid')).toBe(
@@ -94,10 +74,10 @@ describe('count line', () => {
 });
 
 describe('chips and empty advice', () => {
-  const active = filters({ q: 'x', cat: 'reel', min: 60, max: 2500, verified: true, sold: true, stores: ['thornebros'] });
+  const active = filters({ q: 'x', cats: ['reel'], min: 60, max: 2500, verified: true, sold: true, stores: ['thornebros'] });
 
   it('has one removable chip per active filter', () => {
-    expect(L.chips(active, 'top', names).map((c: any) => [c.key, c.label])).toEqual([
+    expect(L.chips(active, 'top', names).map((c) => [c.key, c.label])).toEqual([
       ['q', 'Search: x'],
       ['cat', 'Reels'],
       ['min', '60% off or more'],
@@ -112,7 +92,7 @@ describe('chips and empty advice', () => {
 
   it('only advises about filters that are in use', () => {
     expect(L.emptyAdvice(filters({ q: 'zzz' }), 'top')).toBe('Check the spelling or use fewer words.');
-    expect(L.emptyAdvice(filters({ cat: 'net', min: 70 }), 'top')).toBe('Try another category or a lower discount.');
+    expect(L.emptyAdvice(filters({ cats: ['net'], min: 70 }), 'top')).toBe('Try another category or a lower discount.');
     expect(L.emptyAdvice(filters({ max: 2500, stores: ['rodlocker'] }), 'top')).toBe('Try a higher price limit or more stores.');
     expect(L.emptyAdvice(filters(), 'top')).toBe('Check back after the next price check.');
   });

@@ -46,7 +46,7 @@ describe('site host list against config/retailers.yaml', () => {
   });
 
   it('keeps real photos loading', () => {
-    for (const host of ['www.sportsmans.com', 'www.sportsmansguide.com', 'www.thornebros.com', 'fishermenssource.com', 'cdn.shopify.com']) {
+    for (const host of ['www.sportsmans.com', 'www.sportsmansguide.com', 'discounttackle.com', 'fishermenssource.com', 'cdn.shopify.com']) {
       expect(safeImageUrl(`https://${host}/a.jpg`), host).not.toBeNull();
     }
   });

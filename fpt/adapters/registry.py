@@ -53,6 +53,7 @@ def _register_builtin_adapters() -> None:
     from fpt.adapters.jackall import JackallAdapter
     from fpt.adapters.jandh import JandhAdapter
     from fpt.adapters.mossycreek import MossyCreekAdapter
+    from fpt.adapters.mudhole import MudHoleAdapter
     from fpt.adapters.paddleva import PaddleVAAdapter
     from fpt.adapters.penn import PennAdapter
     from fpt.adapters.pflueger import PfluegerAdapter
@@ -129,6 +130,8 @@ def _register_builtin_adapters() -> None:
     register(ThorneBrosAdapter())
     register(MossyCreekAdapter())
     register(PaddleVAAdapter())
+    # Mud Hole, rod-building supplies (migration 027).
+    register(MudHoleAdapter())
 
 
 _register_builtin_adapters()

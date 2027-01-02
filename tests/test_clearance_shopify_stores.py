@@ -13,6 +13,7 @@ import yaml
 from fpt.adapters._shared import FALLBACK_ALLOWED_HOSTS
 from fpt.adapters.registry import get_adapter
 from fpt.core.models import FetchResponse, PageType, ResponseOutcome
+from tests._paused import PAUSED_STORES
 
 ROOT = Path(__file__).resolve().parents[1]
 STORES = {
@@ -30,7 +31,7 @@ def test_config_fallback_and_migration_agree(slug):
     entry = next(r for r in config["retailers"] if r["slug"] == slug)
     adapter = get_adapter(slug)
 
-    assert entry["enabled"] is True and entry["stealth_approved"] is False
+    assert entry["enabled"] is (slug not in PAUSED_STORES) and entry["stealth_approved"] is False
     assert entry["allowed_hosts"] == [host]
     assert FALLBACK_ALLOWED_HOSTS[slug] == {host}
     assert entry["base_url"] == adapter.base_url == f"https://{host}"

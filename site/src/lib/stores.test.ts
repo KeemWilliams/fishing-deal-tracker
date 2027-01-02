@@ -36,9 +36,9 @@ describe('storeRows', () => {
     expect(rows.filter((r) => storeStatus(r).noDeals).map((r) => r.slug)).toEqual(['quiet']);
   });
   it('says a stale store could not be checked, with the last good date if there is one', () => {
-    expect(storeStatus(by('stale_deals')).note).toBe('Couldn\u2019t check last time. Last good check Dec 20');
+    expect(storeStatus(by('stale_deals')).note).toBe('Couldn\u2019t check last time. Last good check Dec 19');
     expect(storeStatus(by('never')).note).toBe('Couldn\u2019t check last time');
-    expect(storeStatus(by('busy')).note).toBe('Checked Dec 31');
+    expect(storeStatus(by('busy')).note).toBe('Checked Dec 30');
   });
   it('keeps the counts of a stale store that still has deals', () => {
     expect([by('stale_deals').top, by('stale_deals').mid]).toEqual([1, 1]);

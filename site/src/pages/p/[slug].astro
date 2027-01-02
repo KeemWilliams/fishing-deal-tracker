@@ -43,6 +43,11 @@ const heading = (tier: string, count: number) => {
   if (groups.length > 1) return `${tier === 'top' ? 'Half off or more' : '30 to 49% off'}: ${options}`;
   return groups[0].options.every((o) => o.soldOut) ? `${options}, sold out` : `${options} on sale`;
 };
+// The same id and price the list cards save.
+const used = [...top, ...mid].length > 0 && [...top, ...mid].every((d) => d.condition !== 'NEW');
+const saveId = used ? `${product.slug}~used` : product.slug;
+const lead = groups[0]?.options[0]?.deal;
+const savePrice = lead ? (lead.landed_price_cents ?? lead.price_cents) : Math.min(...offers.map((o) => o.price_cents));
 const lastObserved = offers.map((o) => o.observed_at).sort().at(-1);
 const listHref = top.length === 0 && mid.length > 0 ? `${BASE_URL}under-50/` : BASE_URL;
 const description = product.variants.some((v) => hasChart(v.history) || flatHistory(v.history))
@@ -52,9 +57,16 @@ const description = product.variants.some((v) => hasChart(v.history) || flatHist
 
 <BaseLayout title={productName} description={description}>
   <div class:list={['wrap', 'product', photo && 'has-photo']}>
-    <p class="back">
+    <div class="back">
       <a href={listHref} data-back data-base={BASE_URL} data-testid="back-to-deals"><span aria-hidden="true">‹</span> Back to deals</a>
-    </p>
+      {/* Shown by product.ts; without scripts they would do nothing. */}
+      <div class="tools" id="tools" data-id={saveId} data-name={productName} data-price={Number.isFinite(savePrice) ? savePrice : 0} hidden>
+        <a class="saved-link" id="saved-link" href={`${BASE_URL}?saved=1`} hidden><span>Saved (<span id="saved-n">0</span>)</span></a>
+        <button type="button" class="btn" id="product-save" aria-pressed="false" data-testid="product-save">Save</button>
+        <button type="button" class="btn" id="product-share" data-testid="product-share">Share</button>
+      </div>
+      <p class="tool-status" id="tool-status" role="status"></p>
+    </div>
     {photo && (
       <div class="product-photo">
         <ProductImage src={photo} alt={productName} big={brand ?? categoryLabel(product.category)} eager={true} />
@@ -87,4 +99,7 @@ const description = product.variants.some((v) => hasChart(v.history) || flatHist
     </div>
   </div>
   <script is:inline src={`${BASE_URL}scripts/back.js`} defer></script>
+  <script>
+    import '../../scripts/product.ts';
+  </script>
 </BaseLayout>

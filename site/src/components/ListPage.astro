@@ -1,14 +1,14 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
-import DealCard from './DealCard.astro';
 import FilterBar from './FilterBar.astro';
 import FeedStatusBanner from './FeedStatusBanner.astro';
 import StoreHealth from './StoreHealth.astro';
-import { loadDeals, loadMeta, loadProductPages, loadSecondTierDeals } from '../lib/feed';
-import { buildCards, type Card, type Tier } from '../lib/cards';
+import { loadListData } from '../lib/list-data';
 import { categoryButtons, categoryLabel } from '../lib/format';
 import { storeRows } from '../lib/stores';
 import { BASE_URL } from '../lib/site-config';
+import { loadMeta } from '../lib/feed';
+import { cardHtml, defaults, entries, searchText, select, SORTS, type Tier } from '../scripts/list-logic';
 
 interface Props {
   tier: Tier;
@@ -17,171 +17,211 @@ interface Props {
 const { tier } = Astro.props;
 const mid = tier === 'mid';
 
-const meta = await loadMeta();
-let top: Card[] = [];
-let lower: Card[] = [];
-let lowerMissing = false;
-let loadError = false;
+let loaded: Awaited<ReturnType<typeof loadListData>> | null = null;
 try {
-  top = buildCards((await loadDeals()).deals.filter((d) => d.discount_pct >= 50));
-  const second = await loadSecondTierDeals();
-  lowerMissing = second === null;
-  lower = buildCards(second?.deals ?? []);
+  loaded = await loadListData();
 } catch (err) {
   console.error('Deals feed failed to load:', err);
-  loadError = true;
 }
-
+const meta = loaded?.meta ?? (await loadMeta());
+const items = loaded?.data.items ?? [];
+const top = loaded?.cards.top ?? [];
+const lower = loaded?.cards.mid ?? [];
 const cards = mid ? lower : top;
 const other = mid ? top : lower;
-const pages = new Set((await loadProductPages()).map((p) => p.slug));
-const showMedia = cards.some((card) => card.image);
 
-const total = (list: Card[]) => list.filter((card) => !card.soldOut).length;
+const total = (list: typeof top) => list.filter((card) => !card.soldOut).length;
 const categories = categoryButtons([...top, ...lower].map((card) => card.category));
-
 const rows = storeRows(meta.retailers, top, lower);
-const stores = rows
-  .map((row) => ({ slug: row.slug, name: row.name, count: mid ? row.mid : row.top }))
-  .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 const show = { verified: cards.some((c) => c.verified), sold: cards.some((c) => c.soldOut) };
+const current = meta.retailers.filter((r) => !r.stale).length;
 
-// Just enough of the other section to say how many of its products match.
-const otherIndex = JSON.stringify(
-  other.map((c) => [c.category, c.stores, c.pct, c.priceCents, c.search, c.verified ? 1 : 0, c.soldOut ? 1 : 0])
+// Every deal on this list, in the default order, so the page works without scripts.
+const stores = Object.fromEntries((loaded?.data.stores ?? []).map((s) => [s.slug, s]));
+const first = select(
+  entries(items.filter((i) => i.tier === tier), (i) => searchText(i, stores)),
+  { ...defaults(tier), sold: true },
+  'best'
 );
+// cardHtml escapes every feed value.
+const list = first.map((item) => cardHtml(item, { base: BASE_URL, stores })).join('');
+const interactive = cards.length > 0;
 
 const topHref = BASE_URL;
 const midHref = `${BASE_URL}under-50/`;
-const current = meta.retailers.filter((r) => !r.stale).length;
 const title = mid ? 'Smaller markdowns' : 'Clearance tackle';
+const src = `${BASE_URL}list.json?v=${encodeURIComponent(meta.generated_at)}`;
 ---
 
-<BaseLayout title={title} storesHref="#stores">
-  <div class="wrap">
-    <FeedStatusBanner meta={meta} />
+<BaseLayout title={title} storesHref="#stores" list={interactive}>
+  {interactive && (
+    <search slot="search" class="search needs-js">
+      <label class="sr-only" for="q">Search deals</label>
+      <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"></circle><path d="M12.7 12.7 17 17"></path></svg>
+      <input id="q" type="search" placeholder="Search brands, baits, sizes" autocomplete="off" data-testid="search" />
+      <kbd aria-hidden="true">/</kbd>
+    </search>
+  )}
+  {interactive && (
+    <button slot="search" type="button" class="saved-open needs-js" id="saved-open" aria-pressed="false" data-testid="saved-open">
+      <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h10v14l-5-3.5L5 17z"></path></svg>
+      <span class="txt">Saved</span><span class="badge" id="saved-n">0</span><span class="sr-only"> saved items</span>
+    </button>
+  )}
 
-    <nav class="tiers" aria-label="Discount section">
-      <a href={topHref} data-tier-link aria-current={mid ? undefined : 'page'} data-testid="tier-top">
-        <strong>50% off and up</strong> <span class="n">{total(top)}</span>
-      </a>
-      <a href={midHref} data-tier-link aria-current={mid ? 'page' : undefined} data-testid="tier-mid">
-        30 to 49% off <span class="n">{total(lower)}</span>
-      </a>
-    </nav>
+  <div class:list={['shell', !interactive && 'plain']} id={interactive ? 'app' : undefined} data-tier={tier} data-base={BASE_URL} data-src={src}>
+    {interactive && (
+      <aside id="side" class="side needs-js" aria-label="Filters">
+        <FilterBar show={show} />
+      </aside>
+    )}
 
-    <div class="intro">
-      <h1>{title}</h1>
+    <div class="results">
+      <FeedStatusBanner meta={meta} />
+      <div class="banner" id="load-error" role="alert" hidden>
+        Filters and sorting did not load. Every deal is listed below.
+        <button type="button" class="btn" id="retry" data-testid="retry">Try again</button>
+      </div>
+
+      <div class="bar">
+        <h1 class="sr-only">{title}</h1>
+        <nav class="seg tiers" aria-label="Discount section">
+          <a href={topHref} data-tier-link aria-current={mid ? undefined : 'page'} data-testid="tier-top">
+            50% off and up <span class="n">{total(top)}</span>
+          </a>
+          <a href={midHref} data-tier-link aria-current={mid ? 'page' : undefined} data-testid="tier-mid">
+            30 to 49% off <span class="n">{total(lower)}</span>
+          </a>
+        </nav>
+        {interactive && (
+          <>
+            <div class="cats needs-js" role="group" aria-label="Category">
+              <button type="button" data-cat="all" aria-pressed="true">All</button>
+              {categories.map((c) => (
+                <button type="button" data-cat={c} aria-pressed="false">{categoryLabel(c)}</button>
+              ))}
+            </div>
+            <p class="count needs-js" id="count" role="status">Loading filters…</p>
+            <label class="sr-only" for="sort">Sort by</label>
+            <select class="select needs-js" id="sort" data-sort data-testid="filter-sort">
+              {SORTS.map(([value, label]) => <option value={value}>{label}</option>)}
+            </select>
+            <div class="seg views needs-js" role="group" aria-label="Layout">
+              <button type="button" data-view="grid" aria-label="Grid" aria-pressed="true" data-testid="view-grid">
+                <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z"></path></svg>
+              </button>
+              <button type="button" data-view="list" aria-label="Compact list" aria-pressed="false" data-testid="view-list">
+                <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10M3 5h.5M3 10h.5M3 15h.5"></path></svg>
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div class="banner gone-link" id="gone-link" role="status" hidden>
+        <p>That deal is no longer listed. It may have ended or sold out. Here are today's deals.</p>
+        <button type="button" class="btn" id="gone-link-close">Dismiss</button>
+      </div>
+
       <p class="status">
         {mid ? '30 to 49% off. Not half off.' : 'Half off or more.'} {current} of {meta.retailers.length} stores up to date.
         <a href="#stores">See each store</a>
       </p>
-    </div>
 
-    {loadError ? (
-      <div class="empty" role="alert">
-        <h2>The deals did not load</h2>
-        <p>Something went wrong reading the price feed. Check back shortly.</p>
-      </div>
-    ) : cards.length === 0 ? (
-      <div class="empty">
-        <h2>{mid && lowerMissing ? 'This list is not available yet' : 'No deals right now'}</h2>
-        <p>
-          {mid && lowerMissing
-            ? 'The latest export did not include the 30 to 49% list.'
-            : mid
-              ? 'No store has a 30 to 49% markdown today.'
-              : 'No half-off deals are listed today.'}
-        </p>
-        {other.length > 0 && (
-          <a class="btn" href={mid ? topHref : midHref}>
-            {mid ? 'See 50% off and up' : 'See 30 to 49% off'}
-          </a>
-        )}
-      </div>
-    ) : (
-      <>
-        <search class="search" data-js hidden>
-          <label class="sr-only" for="q">Search deals</label>
-          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="7.5" cy="7.5" r="5.5"></circle>
-            <path d="M12 12l4.5 4.5"></path>
-          </svg>
-          <input id="q" type="search" placeholder="Search rods, reels, brands, sizes" autocomplete="off" data-testid="search" />
-        </search>
-
-        <nav class="cats" aria-label="Category" data-js hidden>
-          <ul>
-            <li><button type="button" data-cat="all" aria-pressed="true">All</button></li>
-            {categories.map((c) => (
-              <li><button type="button" data-cat={c} aria-pressed="false">{categoryLabel(c)}</button></li>
-            ))}
-          </ul>
-        </nav>
-
-        <div class="layout" id="layout" data-tier={tier} data-other={otherIndex}>
-          <aside id="side" class="side" aria-label="Filters" data-js hidden>
-            <FilterBar tier={tier} stores={stores} show={show} />
-          </aside>
-
-          <section aria-labelledby="results-heading" id="results">
-            <h2 class="sr-only" id="results-heading">Deals</h2>
-            <div class="toolbar" data-js hidden>
-              <p class="count" id="count" role="status"></p>
-              <div class="tools">
-                <button type="button" class="btn" id="filters-open" aria-haspopup="dialog" data-testid="filters-open">Filters</button>
-                <label class="sr-only" for="sort">Sort by</label>
-                <select class="btn" id="sort" data-testid="filter-sort">
-                  <option value="best">Best first</option>
-                  <option value="pct">Biggest discount</option>
-                  <option value="save">Most dollars off</option>
-                  <option value="price">Lowest price</option>
-                  <option value="new">Newest</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="chips" id="chips" hidden>
-              <ul id="chip-list" aria-label="Active filters"></ul>
-              <button type="button" class="btn" id="clear-all" data-testid="clear-all">Clear all</button>
-            </div>
-
-            <ul class:list={['grid', mid && 'lite', !showMedia && 'noimg']} id="grid">
-              {cards.map((card) => (
-                <DealCard card={card} hasPage={pages.has(card.slug)} showMedia={showMedia} />
-              ))}
-            </ul>
-
-            <div class="empty" id="no-match" hidden>
-              <h2>Nothing matches</h2>
-              <p id="no-match-advice"></p>
-              <button type="button" class="btn primary" id="clear">Clear search and filters</button>
-            </div>
-            <p class="cross" id="cross" role="status" hidden>
-              <a id="cross-link" href={mid ? topHref : midHref}></a>
-            </p>
-            <div class="more" id="more-row" hidden>
-              <button type="button" class="btn" id="more" data-testid="show-more"></button>
-            </div>
-          </section>
+      {!loaded ? (
+        <div class="empty" role="alert">
+          <h2>The deals did not load</h2>
+          <p>Something went wrong reading the price feed. Check back shortly.</p>
         </div>
-
-        <dialog id="sheet" aria-labelledby="sheet-title">
-          <div class="sheet-head">
-            <h2 id="sheet-title">Filters</h2>
-            <button type="button" class="btn" id="sheet-close">Close</button>
+      ) : cards.length === 0 ? (
+        <div class="empty">
+          <h2>{mid && loaded.midMissing ? 'This list is not available yet' : 'No deals right now'}</h2>
+          <p>
+            {mid && loaded.midMissing
+              ? 'The latest export did not include the 30 to 49% list.'
+              : mid
+                ? 'No store has a 30 to 49% markdown today.'
+                : 'No half-off deals are listed today.'}
+          </p>
+          {other.length > 0 && (
+            <a class="btn" href={mid ? topHref : midHref}>
+              {mid ? 'See 50% off and up' : 'See 30 to 49% off'}
+            </a>
+          )}
+        </div>
+      ) : (
+        <section aria-labelledby="results-heading">
+          <h2 class="sr-only" id="results-heading">Deals</h2>
+          <div class="chips needs-js" id="chips" hidden>
+            <ul id="chip-list" aria-label="Active filters"></ul>
+            <button type="button" class="btn" id="clear-all" data-testid="clear-all">Clear all</button>
           </div>
-          <div class="sheet-body" id="sheet-body"></div>
-          <div class="sheet-foot">
-            <button type="button" class="btn" id="reset">Reset</button>
-            <button type="button" class="btn primary" id="apply">Show deals</button>
+          <ul class="grid" id="grid" set:html={list} />
+          <div class="empty" id="no-match" hidden>
+            <h2>Nothing matches</h2>
+            <p id="no-match-advice"></p>
+            <button type="button" class="btn primary" id="clear">Clear search and filters</button>
           </div>
-        </dialog>
-        <script is:inline src={`${BASE_URL}scripts/list-logic.js`} defer></script>
-        <script is:inline src={`${BASE_URL}scripts/list.js`} defer></script>
-      </>
-    )}
+          <p class="cross" id="cross" role="status" hidden>
+            <a id="cross-link" href={mid ? topHref : midHref}></a>
+          </p>
+          <div class="gone" id="gone" hidden>
+            <h3>No longer listed</h3>
+            <p>These were saved in this browser and are not on either list now.</p>
+            <ul id="gone-list"></ul>
+          </div>
+          <div class="more" id="more-row" hidden>
+            <button type="button" class="btn" id="more" data-testid="show-more"></button>
+          </div>
+        </section>
+      )}
 
-    <StoreHealth rows={rows} />
+      <StoreHealth rows={rows} />
+    </div>
   </div>
+
+  {interactive && (
+    <>
+      <nav class="dock needs-js" aria-label="Filter and sort">
+        <button type="button" id="filters-open" aria-haspopup="dialog" data-testid="filters-open">
+          <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M6 10h8M8.5 14h3"></path></svg>
+          Filters <span class="badge" id="badge" hidden></span>
+        </button>
+        <label class="sr-only" for="sort2">Sort by</label>
+        <select id="sort2" data-sort data-testid="dock-sort">
+          {SORTS.map(([value, label]) => <option value={value}>{label}</option>)}
+        </select>
+        <button type="button" id="view-toggle" data-testid="dock-view">List</button>
+      </nav>
+      <p class="toast" id="toast" role="status"></p>
+      <dialog id="look" aria-labelledby="look-title">
+        <div class="look-head">
+          <span class="pos" id="look-pos"></span>
+          <button type="button" class="ib" id="look-prev" aria-label="Previous deal" data-testid="look-prev"><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"></path></svg></button>
+          <button type="button" class="ib" id="look-next" aria-label="Next deal" data-testid="look-next"><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"></path></svg></button>
+          <button type="button" class="ib" id="look-share" aria-label="Share this deal" data-testid="look-share"><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V3M6.5 6 10 2.8 13.5 6M5 10H4v7h12v-7h-1"></path></svg></button>
+          <button type="button" class="ib" id="look-save" aria-pressed="false" aria-label="Save this deal" data-testid="look-save"><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h10v14l-5-3.5L5 17z"></path></svg></button>
+          <button type="button" class="ib" id="look-close" aria-label="Close quick look" data-testid="look-close"><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"></path></svg></button>
+        </div>
+        <p class="look-status" id="look-status" role="status"></p>
+        <p class="look-url" hidden><label for="look-url">Link to this deal</label><input id="look-url" readonly data-testid="look-url" /></p>
+        <div class="look-body" id="look-body"></div>
+        <div class="look-foot" id="look-foot"></div>
+      </dialog>
+      <dialog id="sheet" aria-labelledby="sheet-title">
+        <div class="sheet-head">
+          <h2 id="sheet-title">Filters</h2>
+          <button type="button" class="btn" id="sheet-close">Close</button>
+        </div>
+        <div class="sheet-body" id="sheet-body"></div>
+        <div class="sheet-foot">
+          <button type="button" class="btn" id="sheet-reset">Reset</button>
+          <button type="button" class="btn primary" id="apply">Show deals</button>
+        </div>
+      </dialog>
+      <script>
+        import '../scripts/list.ts';
+      </script>
+    </>
+  )}
 </BaseLayout>

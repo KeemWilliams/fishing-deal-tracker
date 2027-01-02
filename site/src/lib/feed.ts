@@ -127,24 +127,36 @@ export async function loadProductPages(): Promise<Product[]> {
   if (!feedLocalDir()) return loadAllSampleProducts();
   const { deals } = await loadDeals();
   const second = (await loadSecondTierDeals())?.deals ?? [];
-  // The slug becomes a file path and a URL, so only plain names are followed.
-  const slugs = Array.from(new Set([...deals, ...second].map((d) => d.product_slug))).filter((slug) =>
-    /^[a-z0-9][a-z0-9._-]*$/i.test(slug)
-  );
+  const slugs = Array.from(new Set([...deals, ...second].map((d) => d.product_slug))).filter((slug) => SLUG.test(slug));
   const products = await Promise.all(slugs.map((slug) => loadProduct(slug)));
   return products.filter((product): product is Product => product !== null);
 }
 
+// A slug becomes a file path and a URL, so only plain names are followed.
+const SLUG = /^[a-z0-9][a-z0-9._-]*$/i;
+
+/** The slug inside a file names its page and history file, so it must be the one asked for. */
+function checkSlug(product: Product, slug: string): Product {
+  if (product.slug !== slug) {
+    throw new Error(
+      `Product file products/${slug}.json has slug ${JSON.stringify(product.slug)}. The two must match; fix the export.`
+    );
+  }
+  return product;
+}
+
 export async function loadProduct(slug: string): Promise<Product | null> {
+  if (!SLUG.test(slug)) return null;
   const dir = feedLocalDir();
+  let product: Product;
   try {
-    if (!dir) {
-      return await readSampleJson<Product>(`products/${slug}.json`);
-    }
-    return await readLocalJson<Product>(dir, `products/${slug}.json`);
+    product = dir
+      ? await readLocalJson<Product>(dir, `products/${slug}.json`)
+      : await readSampleJson<Product>(`products/${slug}.json`);
   } catch {
     return null;
   }
+  return checkSlug(product, slug);
 }
 
 export async function loadAllSampleProducts(): Promise<Product[]> {
@@ -152,7 +164,12 @@ export async function loadAllSampleProducts(): Promise<Product[]> {
   // product slug list comes from deals.json itself (loadDeals), so we never
   // need a "list all products" endpoint from the feed.
   const meta = await readSampleJson<{ slugs: string[] }>('products/index.json');
-  const products = await Promise.all(meta.slugs.map((slug) => readSampleJson<Product>(`products/${slug}.json`)));
+  const products = await Promise.all(
+    meta.slugs.map(async (slug) => {
+      if (!SLUG.test(slug)) throw new Error(`Sample index has an unusable slug: ${JSON.stringify(slug)}`);
+      return checkSlug(await readSampleJson<Product>(`products/${slug}.json`), slug);
+    })
+  );
   return products;
 }
 

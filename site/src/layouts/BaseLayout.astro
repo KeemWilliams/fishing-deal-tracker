@@ -1,5 +1,6 @@
 ---
 import '../styles/global.css';
+import '../styles/look.css';
 import { SITE_NAME, SITE_TAGLINE, BASE_URL } from '../lib/site-config';
 import { IMAGE_HOSTS } from '../lib/safe-url';
 
@@ -8,9 +9,11 @@ interface Props {
   description?: string;
   /** List pages hold the store section themselves. */
   storesHref?: string;
+  /** The deal list: search sits in a fixed header and the page uses the full width. */
+  list?: boolean;
 }
 
-const { title, description = SITE_TAGLINE, storesHref = `${BASE_URL}#stores` } = Astro.props;
+const { title, description = SITE_TAGLINE, storesHref = `${BASE_URL}#stores`, list = false } = Astro.props;
 const pageTitle = title ? `${title} | ${SITE_NAME}` : SITE_NAME;
 // GitHub Pages ignores public/_headers, so the policy travels in the page.
 // Left off in dev, where Astro injects inline styles and scripts.
@@ -36,17 +39,19 @@ const csp = [
     {import.meta.env.PROD && <meta http-equiv="Content-Security-Policy" content={csp} />}
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
+    {list && <script is:inline src={`${BASE_URL}scripts/list-head.js`}></script>}
     <title>{pageTitle}</title>
     <meta name="description" content={description} />
     <link rel="icon" type="image/svg+xml" href={`${BASE_URL}favicon.svg`} />
   </head>
-  <body>
+  <body class={list ? 'list-page' : undefined}>
     <a class="skip" href="#main-content">Skip to main content</a>
     <header class="site">
-      <div class="wrap">
+      <div class={list ? 'bar-top' : 'wrap'}>
         <a class="name" href={BASE_URL}>{SITE_NAME}</a>
+        <slot name="search" />
         <nav aria-label="Primary">
-          <a class="nav-deals" href={BASE_URL}>Deals</a>
+          {!list && <a class="nav-deals" href={BASE_URL}>Deals</a>}
           <a href={storesHref}>Stores</a>
           <a href={`${BASE_URL}how-we-verify/`}>How we check</a>
         </nav>

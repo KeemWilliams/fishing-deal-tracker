@@ -61,3 +61,22 @@ describe('chartShape', () => {
     });
   });
 });
+
+describe('chart gaps and reference price', () => {
+  it('shades exactly the days that were not checked', () => {
+    const { blanks, span } = shape(['2026-12-20', 1000], ['2026-12-21', 900], ['2026-12-31', 900]);
+    expect(span).toBe(12);
+    expect(blanks).toHaveLength(1);
+    // Nine of twelve days, on a 312 wide plot.
+    expect(blanks[0].width).toBeCloseTo(234, 0);
+  });
+
+  it('fits a reference price on the scale without calling it a price we saw', () => {
+    const { days } = dailyLow([point('2026-12-30', 1000), point('2026-12-31', 900)]);
+    const out = chartShape(days, 4000);
+    expect(out.high).toBe(1000);
+    expect(out.referenceY).toBeGreaterThanOrEqual(4);
+    expect(out.referenceY!).toBeLessThan(Math.min(...heights(out.path)));
+    expect(chartShape(days).referenceY).toBeUndefined();
+  });
+});

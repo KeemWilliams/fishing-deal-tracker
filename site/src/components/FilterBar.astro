@@ -1,62 +1,71 @@
 ---
 // One form: a sidebar on wide screens, moved into the sheet on narrow ones.
-import type { Tier } from '../lib/cards';
-
+// list.ts fills in the counts, bars and option lists.
 interface Props {
-  tier: Tier;
-  stores: { slug: string; name: string; count: number }[];
   /** A checkbox that would match nothing is not offered. */
   show: { verified: boolean; sold: boolean };
 }
 
-const { tier, stores, show } = Astro.props;
-const minimums =
-  tier === 'top'
-    ? [
-        ['50', '50% or more'],
-        ['60', '60% or more'],
-        ['70', '70% or more'],
-      ]
-    : [
-        ['30', '30 to 49%'],
-        ['40', '40 to 49%'],
-      ];
+const { show } = Astro.props;
 ---
 
-<form class="filters" id="filters" aria-label="Filter deals">
-  <fieldset>
-    <legend>Discount</legend>
-    {minimums.map(([value, label], i) => (
-      <label><input type="radio" name="min" value={value} checked={i === 0} data-testid={`filter-min-${value}`} /> {label}</label>
-    ))}
-  </fieldset>
-  <fieldset>
-    <legend>Price</legend>
-    <label><input type="radio" name="max" value="" checked /> Any price</label>
-    <label><input type="radio" name="max" value="25" /> Under $25</label>
-    <label><input type="radio" name="max" value="100" /> Under $100</label>
-  </fieldset>
-  {(show.verified || show.sold) && (
-    <fieldset>
-      <legend>Show</legend>
-      {show.verified && <label><input type="checkbox" name="verified" value="1" /> Checked price history only</label>}
-      {show.sold && <label><input type="checkbox" name="sold" value="1" /> Include sold out</label>}
-    </fieldset>
-  )}
-  <fieldset>
-    <legend>Stores</legend>
-    <div>
-      <label class="sr-only" for="storeq">Find a store</label>
-      <input type="search" id="storeq" placeholder="Find a store" autocomplete="off" />
+<form class="filters" id="filters" aria-label="Filter deals" autocomplete="off">
+  <section class="f sheet-only" aria-labelledby="h-layout">
+    <h2 id="h-layout">Layout</h2>
+    <div class="seg" role="group" aria-labelledby="h-layout">
+      <button type="button" data-view="grid" aria-pressed="true">Grid</button>
+      <button type="button" data-view="list" aria-pressed="false">Compact list</button>
     </div>
-    <div class="stores">
-      {stores.map((store) => (
-        <label class="store" data-none={store.count === 0 ? '' : undefined} hidden={store.count === 0}>
-          <input type="checkbox" name="store" value={store.slug} />
-          <span>{store.name}</span>
-          <span class="n">{store.count}</span>
-        </label>
+  </section>
+
+  <section class="f range f-off" aria-labelledby="h-off">
+    <h2 id="h-off">Discount</h2>
+    <output id="off-out"></output>
+    <svg class="hist" id="off-hist" aria-hidden="true"></svg>
+    <div class="dual">
+      <svg class="track" id="off-track" aria-hidden="true"></svg>
+      <input type="range" id="off-lo" aria-label="Smallest discount" data-testid="filter-off-lo" />
+      <input type="range" id="off-hi" aria-label="Largest discount" data-testid="filter-off-hi" />
+    </div>
+  </section>
+
+  <section class="f range" aria-labelledby="h-price">
+    <h2 id="h-price">Price you pay</h2>
+    <output id="price-out"></output>
+    <svg class="hist" id="price-hist" aria-hidden="true"></svg>
+    <div class="dual">
+      <svg class="track" id="price-track" aria-hidden="true"></svg>
+      <input type="range" id="price-lo" aria-label="Lowest price" data-testid="filter-price-lo" />
+      <input type="range" id="price-hi" aria-label="Highest price" data-testid="filter-price-hi" />
+    </div>
+    <div class="quick" role="group" aria-label="Price shortcuts">
+      {[10, 25, 100].map((max) => (
+        <button type="button" data-max={max} aria-pressed="false" data-testid={`filter-under-${max}`}>Under ${max}</button>
       ))}
     </div>
-  </fieldset>
+  </section>
+
+  <section class="f" aria-labelledby="h-seen">
+    <h2 id="h-seen">What we have seen</h2>
+    <label class="opt"><input type="checkbox" name="drop" data-testid="filter-drop" /><span class="t">Price dropped while watching</span><span class="n" id="n-drop"></span></label>
+    <label class="opt"><input type="checkbox" name="flat" data-testid="filter-flat" /><span class="t">Hide: same price 30+ days</span><span class="n" id="n-flat"></span></label>
+    {show.verified && <label class="opt"><input type="checkbox" name="verified" /><span class="t">Checked price history only</span></label>}
+    {show.sold && <label class="opt"><input type="checkbox" name="sold" /><span class="t">Include sold out</span></label>}
+  </section>
+
+  <details class="f" open>
+    <summary>Category</summary>
+    <div id="f-cat" role="group" aria-label="Category"></div>
+  </details>
+  <details class="f" open>
+    <summary>Store</summary>
+    <div class="scroll" id="f-store" role="group" aria-label="Store"></div>
+  </details>
+  <details class="f" open>
+    <summary>Brand</summary>
+    <label class="sr-only" for="brandq">Find a brand</label>
+    <input class="mini" type="search" id="brandq" placeholder="Find a brand" />
+    <div class="scroll" id="f-brand" role="group" aria-label="Brand"></div>
+  </details>
+  <button type="button" class="linkbtn" id="reset">Reset all filters</button>
 </form>
